@@ -1,5 +1,5 @@
-# Prepara i pacchetti per Mac e Windows, li prova da zero su computer veri e li pubblica nella pagina Releases:
-# prima il Mac, poi Windows quando ha superato la prova.
+# Prepara i pacchetti per Mac e Windows, li prova da zero su computer veri e li pubblica nella pagina Releases.
+# Mac e Windows vanno in parallelo: i Mac di GitHub a volte sono occupati a lungo, e il dmg si aggiunge appena è pronto.
 name: Pubblica versione
 on:
   workflow_dispatch:
@@ -9,52 +9,30 @@ permissions:
   contents: write
 jobs:
   prepara:
-    name: Prepara e prova su Mac
-    runs-on: macos-latest
-    timeout-minutes: 40
+    name: Prepara Windows e aggiornamento
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -q uv pillow python-dotenv && brew install -q makensis
+      - run: pip install -q uv pillow python-dotenv && sudo apt-get update -qq && sudo apt-get install -y -qq nsis
       - name: Pacchetti
         run: |
-          python tools/mac/pack.py pacchetti
+          python tools/mac/pack.py pacchetti --solo-aggiornamento
           python tools/win/pack.py pacchetti/tutor-ai-aggiornamento.zip pacchetti
       - name: Versione successiva finta, per provare l'aggiornamento
         run: |
           echo $(($(cat VERSIONE) + 1)) > VERSIONE
           python tools/mac/pack.py prova --solo-aggiornamento
-      - name: Installazione da zero su Mac
-        run: |
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disco" pacchetti/Tutor-AI-Mac.dmg
-          cp -R "$RUNNER_TEMP/disco/Tutor AI.app" "$RUNNER_TEMP/"
-          export TUTOR_HOME="$RUNNER_TEMP/casa" TUTOR_LOG="$RUNNER_TEMP/registro.txt" TUTOR_FOTO="$PWD/mac.png"
-          "$RUNNER_TEMP/Tutor AI.app/Contents/MacOS/Tutor AI" --prova | tee esito.txt || true
-          tail -20 "$TUTOR_LOG"
-          grep -q "PROVA.*Tutor AI" esito.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: foto-mac, path: mac.png}
       - uses: actions/upload-artifact@v4
         with: {name: pacchetti, path: pacchetti/}
       - uses: actions/upload-artifact@v4
         with: {name: prova, path: prova/}
-  pubblica:
-    name: Pubblica la versione Mac
-    needs: prepara
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: pacchetti, path: pacchetti}
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$(cat VERSIONE)" pacchetti/Tutor-AI-Mac.dmg pacchetti/tutor-ai-aggiornamento.zip pacchetti/versione.json --target "$GITHUB_SHA" --title "Tutor AI, versione $(cat VERSIONE)" --notes-file NOVITA.txt
   windows:
-    name: Prova su Windows e pubblica
-    needs: pubblica
+    name: Prova su Windows
+    needs: prepara
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -74,7 +52,49 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: foto-windows, path: esito/}
-      - shell: bash
-        env:
+  pubblica:
+    name: Pubblica Windows e aggiornamento
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: pacchetti, path: pacchetti}
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "v$(cat VERSIONE)" pacchetti/Tutor-AI-Windows.exe
+        run: gh release create "v$(cat VERSIONE)" pacchetti/* --target "$GITHUB_SHA" --title "Tutor AI, versione $(cat VERSIONE)" --notes-file NOVITA.txt
+  mac:
+    name: Prepara e prova su Mac
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q uv pillow python-dotenv
+      - run: python tools/mac/pack.py pacchetti
+      - name: Installazione da zero su Mac
+        run: |
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disco" pacchetti/Tutor-AI-Mac.dmg
+          cp -R "$RUNNER_TEMP/disco/Tutor AI.app" "$RUNNER_TEMP/"
+          export TUTOR_HOME="$RUNNER_TEMP/casa" TUTOR_LOG="$RUNNER_TEMP/registro.txt" TUTOR_FOTO="$PWD/mac.png"
+          "$RUNNER_TEMP/Tutor AI.app/Contents/MacOS/Tutor AI" --prova | tee esito.txt || true
+          tail -20 "$TUTOR_LOG"
+          grep -q "PROVA.*Tutor AI" esito.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: foto-mac, path: mac.png}
+      - uses: actions/upload-artifact@v4
+        with: {name: dmg, path: pacchetti/Tutor-AI-Mac.dmg}
+  pubblica-mac:
+    name: Aggiungi il dmg
+    needs: [mac, pubblica]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: dmg, path: pacchetti}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v$(cat VERSIONE)" pacchetti/Tutor-AI-Mac.dmg

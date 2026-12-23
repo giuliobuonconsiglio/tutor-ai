@@ -1,0 +1,219 @@
+{
+  "nome": "Griglie per l'esame orale - Corso di Laurea in Medicina e Chirurgia",
+  "nota": "Ogni criterio è valutato 0-10. L'app calcola il totale pesato (0-100) e lo converte in trentesimi (60/100 = 18/30), applicando le penalità per errori e le regole per la lode.",
+  "voto": {
+    "soglia_superamento": 18,
+    "penalita_errore_moderato": 0.5,
+    "penalita_errore_grave": 2,
+    "tetto_con_errore_grave": 24,
+    "lode_totale_minimo": 95,
+    "lode_fluenza_minima": 9,
+    "fasce": [
+      {"da": 0,  "a": 17, "giudizio": "Non superato", "descrizione": "Conoscenze lacunose o errori gravi su concetti fondamentali; esposizione stentata. All'orale reale: 'si ripresenti al prossimo appello'."},
+      {"da": 18, "a": 21, "giudizio": "Sufficiente", "descrizione": "Conoscenza essenziale ma superficiale, esposizione mnemonica, poca capacità di collegamento; serve l'aiuto del docente."},
+      {"da": 22, "a": 24, "giudizio": "Discreto", "descrizione": "Conoscenza corretta degli aspetti principali con alcune lacune; linguaggio tecnico non sempre appropriato; ragionamento guidato."},
+      {"da": 25, "a": 27, "giudizio": "Buono", "descrizione": "Conoscenza completa e corretta, buon linguaggio tecnico, collegamenti presenti ma non sempre autonomi."},
+      {"da": 28, "a": 29, "giudizio": "Ottimo", "descrizione": "Conoscenza approfondita, esposizione sicura e ordinata, ragionamento autonomo e collegamenti interdisciplinari."},
+      {"da": 30, "a": 30, "giudizio": "Eccellente", "descrizione": "Padronanza piena dell'argomento, esposizione brillante, capacità critica e di sintesi; con lode se senza alcuna imprecisione."}
+    ]
+  },
+  "profili": {
+    "preclinico": {
+      "nome": "Materie di base e precliniche",
+      "esempi": "Anatomia, Istologia ed Embriologia, Fisiologia, Biochimica, Biologia e Genetica, Microbiologia, Immunologia, Patologia generale",
+      "scaletta_attesa": "Definizione e inquadramento generale → organizzazione/struttura (morfologia, localizzazione, rapporti, vascolarizzazione e innervazione se anatomia) → funzione e meccanismi molecolari/cellulari (con i valori di riferimento) → regolazione → correlazioni cliniche principali",
+      "comportamento_commissario": "Il docente di materie di base vuole sentire che lo studente ha capito i meccanismi e sa ragionare (il 'perché'), non solo ripetere. Apprezza chi parte dal generale, cita valori normali corretti, disegna mentalmente le strutture e collega struttura e funzione. Interrompe se lo studente divaga o se sbaglia un concetto fondamentale.",
+      "criteri": [
+        {
+          "id": "conoscenza",
+          "nome": "Conoscenza e completezza dei contenuti",
+          "peso": 25,
+          "descrizione": "Copertura dei concetti chiave del capitolo della sbobina: definizioni, classificazioni, strutture, meccanismi, valori di riferimento.",
+          "ancore": {
+            "0-3": "Conoscenza frammentaria: manca più della metà dei concetti fondamentali.",
+            "4-5": "Conosce solo gli aspetti principali; lacune importanti (insufficiente).",
+            "6": "Conoscenza essenziale dei concetti fondamentali, senza dettagli (sufficiente).",
+            "7-8": "Conoscenza completa dei concetti principali con poche omissioni di dettaglio.",
+            "9-10": "Conoscenza completa e approfondita, inclusi i dettagli rilevanti della sbobina."
+          }
+        },
+        {
+          "id": "correttezza",
+          "nome": "Correttezza e precisione",
+          "peso": 20,
+          "descrizione": "Assenza di errori rispetto alla sbobina: concetti, valori numerici, rapporti anatomici, sequenze di reazioni, direzione dei meccanismi.",
+          "ancore": {
+            "0-3": "Errori gravi su concetti fondamentali (all'esame reale porterebbero alla bocciatura).",
+            "4-5": "Diversi errori o confusioni tra concetti simili.",
+            "6": "Qualche imprecisione, nessun errore grave.",
+            "7-8": "Imprecisioni lievi e isolate.",
+            "9-10": "Nessun errore; dati e valori precisi."
+          }
+        },
+        {
+          "id": "meccanismi",
+          "nome": "Comprensione dei meccanismi e integrazione struttura-funzione",
+          "peso": 15,
+          "descrizione": "Spiega il perché dei fenomeni, collega la struttura alla funzione e la causa all'effetto, invece di elencare nozioni.",
+          "ancore": {
+            "0-3": "Solo elenchi mnemonici, nessuna spiegazione causale.",
+            "4-5": "Tentativi di spiegazione confusi o errati.",
+            "6": "Spiega i meccanismi principali in modo semplice.",
+            "7-8": "Spiega i meccanismi con nessi causali chiari.",
+            "9-10": "Ragionamento meccanicistico completo e autonomo, sa prevedere le conseguenze di un'alterazione."
+          }
+        },
+        {
+          "id": "impostazione",
+          "nome": "Impostazione dell'esposizione",
+          "peso": 10,
+          "descrizione": "Parte dalla definizione e dall'inquadramento generale, segue un ordine logico simile alla scaletta attesa, gerarchizza (prima i concetti importanti, poi i dettagli).",
+          "ancore": {
+            "0-3": "Esposizione disordinata, parte da dettagli, salta da un punto all'altro.",
+            "4-5": "Ordine poco chiaro, manca l'inquadramento iniziale.",
+            "6": "Ordine accettabile con qualche salto.",
+            "7-8": "Esposizione ordinata, con inquadramento iniziale.",
+            "9-10": "Esposizione impeccabile: inquadramento, sviluppo logico, sintesi finale."
+          }
+        },
+        {
+          "id": "linguaggio",
+          "nome": "Linguaggio tecnico-scientifico",
+          "peso": 10,
+          "descrizione": "Uso corretto e preciso della terminologia della disciplina, senza perifrasi colloquiali al posto dei termini tecnici.",
+          "ancore": {
+            "0-3": "Linguaggio colloquiale o termini usati in modo errato.",
+            "4-5": "Terminologia povera o spesso imprecisa.",
+            "6": "Terminologia di base corretta.",
+            "7-8": "Terminologia per lo più precisa e appropriata.",
+            "9-10": "Terminologia precisa e ricca, padronanza del lessico disciplinare."
+          }
+        },
+        {
+          "id": "collegamenti",
+          "nome": "Collegamenti e correlazioni cliniche",
+          "peso": 5,
+          "descrizione": "Collega l'argomento ad altre discipline e alle principali implicazioni cliniche citate nella sbobina.",
+          "ancore": {
+            "0-3": "Nessun collegamento.",
+            "4-6": "Collegamenti sporadici o solo se suggeriti.",
+            "7-8": "Collegamenti pertinenti in autonomia.",
+            "9-10": "Collegamenti interdisciplinari e clinici ricchi e pertinenti."
+          }
+        },
+        {
+          "id": "fluenza",
+          "nome": "Fluenza e sicurezza espositiva",
+          "peso": 15,
+          "descrizione": "Scorrevolezza e sicurezza: usa le metriche di Whisper (velocità, pause, riempitivi, ripetizioni) e le pause marcate. Pause lunghe prima di un concetto indicano che non è consolidato; all'orale il docente le interpreta come incertezza.",
+          "ancore": {
+            "0-3": "Blocchi frequenti, pause lunghe ripetute, molti riempitivi: il docente dovrebbe intervenire spesso.",
+            "4-5": "Esitazioni frequenti, alcune pause lunghe.",
+            "6": "Esposizione comprensibile con esitazioni.",
+            "7-8": "Esposizione scorrevole con esitazioni occasionali.",
+            "9-10": "Esposizione sciolta, sicura, con ritmo adeguato a un orale."
+          }
+        }
+      ]
+    },
+    "clinico": {
+      "nome": "Materie cliniche",
+      "esempi": "Medicina interna, Semeiotica, Chirurgia, Pediatria, Ginecologia e Ostetricia, Neurologia, Cardiologia, Malattie infettive, Farmacologia, Anatomia patologica, Igiene",
+      "scaletta_attesa": "Definizione → epidemiologia → eziologia e fattori di rischio → patogenesi e fisiopatologia → (anatomia patologica se pertinente) → quadro clinico (sintomi e segni) → diagnosi (laboratorio, strumentale, criteri diagnostici) → diagnosi differenziale → terapia (prima scelta, alternative, controindicazioni) → complicanze e prognosi",
+      "comportamento_commissario": "Il docente clinico valuta se lo studente ragiona come un futuro medico: segue la scaletta clinica, collega la fisiopatologia ai segni e alle scelte diagnostico-terapeutiche, conosce la diagnosi differenziale e non dice nulla di pericoloso per il paziente (farmaci, dosi, controindicazioni). Un errore che metterebbe a rischio un paziente è considerato grave.",
+      "criteri": [
+        {
+          "id": "conoscenza",
+          "nome": "Conoscenza e completezza dei contenuti",
+          "peso": 20,
+          "descrizione": "Copertura dei concetti chiave del capitolo della sbobina lungo tutta la scaletta clinica.",
+          "ancore": {
+            "0-3": "Conoscenza frammentaria: mancano intere sezioni (es. clinica o terapia).",
+            "4-5": "Lacune importanti in almeno una sezione fondamentale.",
+            "6": "Conoscenza essenziale di tutte le sezioni principali.",
+            "7-8": "Conoscenza completa con poche omissioni di dettaglio.",
+            "9-10": "Conoscenza completa e approfondita in tutte le sezioni."
+          }
+        },
+        {
+          "id": "correttezza",
+          "nome": "Correttezza e sicurezza clinica",
+          "peso": 20,
+          "descrizione": "Assenza di errori rispetto alla sbobina, con particolare peso agli errori clinicamente rilevanti (farmaci, dosaggi, indicazioni, controindicazioni, valori soglia, criteri diagnostici).",
+          "ancore": {
+            "0-3": "Errori gravi o potenzialmente pericolosi per il paziente.",
+            "4-5": "Diversi errori o confusioni tra quadri simili.",
+            "6": "Qualche imprecisione non pericolosa.",
+            "7-8": "Imprecisioni lievi e isolate.",
+            "9-10": "Nessun errore; dati clinici precisi."
+          }
+        },
+        {
+          "id": "ragionamento",
+          "nome": "Ragionamento fisiopatologico e clinico",
+          "peso": 15,
+          "descrizione": "Collega eziologia e fisiopatologia a sintomi, segni, alterazioni di laboratorio e scelte terapeutiche; spiega il perché delle scelte.",
+          "ancore": {
+            "0-3": "Nessun collegamento: elenchi mnemonici di sintomi e farmaci.",
+            "4-5": "Collegamenti confusi o errati.",
+            "6": "Collegamenti principali presenti ma semplici.",
+            "7-8": "Ragionamento chiaro tra meccanismi e clinica.",
+            "9-10": "Ragionamento clinico autonomo e completo, da futuro medico."
+          }
+        },
+        {
+          "id": "diagnosi_terapia",
+          "nome": "Approccio diagnostico-terapeutico e diagnosi differenziale",
+          "peso": 10,
+          "descrizione": "Indica l'iter diagnostico nell'ordine corretto, le principali diagnosi differenziali e la terapia di prima scelta con le alternative, come riportato nella sbobina.",
+          "ancore": {
+            "0-3": "Iter diagnostico e terapia assenti o errati.",
+            "4-5": "Iter incompleto, nessuna diagnosi differenziale.",
+            "6": "Esami e terapia principali citati.",
+            "7-8": "Iter ordinato, diagnosi differenziale e terapia corrette.",
+            "9-10": "Iter completo e ragionato, diagnosi differenziale e terapia con alternative e controindicazioni."
+          }
+        },
+        {
+          "id": "impostazione",
+          "nome": "Impostazione secondo la scaletta clinica",
+          "peso": 10,
+          "descrizione": "Segue l'ordine della scaletta clinica attesa, parte dalla definizione, gerarchizza le informazioni.",
+          "ancore": {
+            "0-3": "Esposizione disordinata, senza scaletta.",
+            "4-5": "Scaletta seguita solo in parte, salti frequenti.",
+            "6": "Scaletta riconoscibile con qualche salto.",
+            "7-8": "Scaletta seguita con ordine.",
+            "9-10": "Scaletta impeccabile con sintesi finale."
+          }
+        },
+        {
+          "id": "linguaggio",
+          "nome": "Linguaggio medico",
+          "peso": 10,
+          "descrizione": "Uso corretto della terminologia medica e semeiologica.",
+          "ancore": {
+            "0-3": "Linguaggio colloquiale o termini errati.",
+            "4-5": "Terminologia povera o imprecisa.",
+            "6": "Terminologia di base corretta.",
+            "7-8": "Terminologia precisa.",
+            "9-10": "Terminologia precisa e ricca, padronanza del lessico clinico."
+          }
+        },
+        {
+          "id": "fluenza",
+          "nome": "Fluenza e sicurezza espositiva",
+          "peso": 15,
+          "descrizione": "Scorrevolezza e sicurezza: usa le metriche di Whisper (velocità, pause, riempitivi, ripetizioni) e le pause marcate. Pause lunghe prima di un concetto indicano che non è consolidato; all'orale il docente le interpreta come incertezza.",
+          "ancore": {
+            "0-3": "Blocchi frequenti, pause lunghe ripetute, molti riempitivi.",
+            "4-5": "Esitazioni frequenti, alcune pause lunghe.",
+            "6": "Esposizione comprensibile con esitazioni.",
+            "7-8": "Esposizione scorrevole con esitazioni occasionali.",
+            "9-10": "Esposizione sciolta, sicura, con ritmo adeguato a un orale."
+          }
+        }
+      ]
+    }
+  }
+}

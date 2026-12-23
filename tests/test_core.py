@@ -1,0 +1,1304 @@
+import json
+from pathlib import Path
+from datetime import date, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from tutor import db, evaluate, fluency, planner, srs, text_extract
+from tutor.transcribe import Transcript, Word
+
+
+def make_transcript(spec):
+    """spec: lista di (parola, durata_parola, pausa_dopo)."""
+    t, words = 0.0, []
+    for w, d, gap in spec:
+        words.append(Word(w, t, t + d, 0.9))
+        t += d + gap
+    return Transcript(" ".join(s[0] for s in spec), words, t)
+
+
+FLUENT = make_transcript([(w, 0.3, 0.1) for w in (
+    "il nefrone è l'unità funzionale del rene ed è formato dal glomerulo e dal tubulo "
+    "il glomerulo filtra il plasma e produce la preurina").split()] * 4)
+
+HESITANT = make_transcript(
+    [("il", .3, .1), ("nefrone", .4, 2.5), ("ehm", .5, .3), ("è", .2, .1), ("è", .2, 3.5),
+     ("cioè", .3, .2), ("l'unità", .4, .1), ("funzionale", .5, 1.2), ("uhm", .4, .2),
+     ("del", .2, .1), ("rene", .3, 4.0), ("che", .2, .1), ("la", .2, .1), ("che", .2, .1),
+     ("la", .2, .1), ("glomerulo", .5, .1)])
+
+
+def test_fluent_scores_higher_than_hesitant():
+    mf, mh = fluency.compute(FLUENT), fluency.compute(HESITANT)
+    assert mf.fluency_score > 85
+    assert mh.fluency_score < 50
+    assert mh.hard_fillers == 2 and mh.soft_fillers == 1
+    assert mh.n_pauses_long == 2 and mh.n_pauses_medium == 1
+    assert mh.repetitions == 2          # "è è" + "che la che la"
+    assert mh.longest_pause_s == 4.0
+
+
+def test_annotate_marks_long_pauses():
+    a = fluency.annotate(HESITANT)
+    assert "nefrone [pausa 2.5s] ehm" in a
+    assert "[pausa 0.1s]" not in a
+
+
+RUBRIC = evaluate.load_rubric()
+CLIN = RUBRIC["profili"]["clinico"]["criteri"]
+
+
+@pytest.fixture(autouse=True)
+def _tmp_data_dir(tmp_path, monkeypatch):
+    """Ogni test ha la sua cartella dati (cache dell'indice inclusa)."""
+    from tutor import config
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+
+
+def fake_client(payloads):
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        content = payloads[min(len(calls) - 1, len(payloads) - 1)]
+        if callable(content):
+            content = content(kw)
+        finish = "stop"
+        if isinstance(content, tuple):
+            content, finish = content
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish)])
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))), calls
+
+
+def eval_json(score=8, errors=()):
+    return json.dumps({"punteggi": [{"criterio_id": c["id"], "punteggio": score, "motivazione": "ok"} for c in CLIN],
+                       "errori": list(errors), "giudizio_del_commissario": "Bene.",
+                       "domande_del_professore": ["Perché?"]})
+
+
+# ------------------------------------------------------------------ valutazione e voto
+def test_evaluate_clinical_profile_and_grade():
+    client, calls = fake_client([eval_json(8)])
+    m = fluency.compute(HESITANT).to_dict()
+    ev = evaluate.evaluate("Scompenso cardiaco", "Lo scompenso…", fluency.annotate(HESITANT), m,
+                           "clinico", "Medicina interna", RUBRIC, client=client, model="x")
+    assert ev["totale"] == 80.0
+    assert ev["esito"]["voto"] == 24 and ev["esito"]["superato"] and ev["esito"]["giudizio"] == "Discreto"
+    sysmsg, user = calls[0]["messages"][0]["content"], calls[0]["messages"][1]["content"]
+    assert "commissario" in sysmsg and "diagnosi differenziale" in sysmsg and "Medicina interna" in sysmsg
+    assert "[pausa 2.5s]" in user and "json" in user and '"pauses"' not in user
+
+
+def test_grade_rules():
+    rules = RUBRIC["voto"]
+    perfect = [{"criterio_id": c["id"], "punteggio": 10} for c in CLIN]
+    assert evaluate.grade_30(100, [], perfect, rules)["lode"]
+    assert not evaluate.grade_30(100, [{"gravita": "moderata"}], perfect, rules)["lode"]
+    g = evaluate.grade_30(95, [{"gravita": "grave"}], perfect, rules)
+    assert g["voto"] <= 24 and not g["lode"]
+    assert not evaluate.grade_30(55, [], perfect, rules)["superato"]
+    assert evaluate.grade_30(60, [], perfect, rules)["voto"] == 18
+    assert evaluate.voto_str(evaluate.grade_30(100, [], perfect, rules)) == "30 e lode"
+
+
+def test_preclinical_profile_needs_its_criteria():
+    client, _ = fake_client([eval_json(7)] * 2)  # criteri clinici: mancano 'meccanismi' e 'collegamenti'
+    with pytest.raises(RuntimeError):
+        evaluate.evaluate("t", "x", "y", fluency.compute(FLUENT).to_dict(), "preclinico", "", RUBRIC, client=client, model="x")
+
+
+def test_evaluate_retries_on_bad_json():
+    client, calls = fake_client(["non json", eval_json(8)])
+    ev = evaluate.evaluate("t", "x", "y", fluency.compute(FLUENT).to_dict(), "clinico", "", RUBRIC, client=client, model="x")
+    assert len(calls) == 2 and ev["totale"] == 80.0
+
+
+# ------------------------------------------------------------------ FSRS
+def test_srs_like_anki():
+    d0 = date(2026, 1, 10)
+    opts = dict(db.DEFAULT_OPTIONS, fuzz=False, livelli_settimana={str(i): "normale" for i in range(7)})
+    p = srs.preview(None, d0, opts)
+    assert p[1] == 1 and p[1] <= p[2] <= p[3] < p[4]
+    card, due = srs.review(None, 3, d0, opts)
+    card2, due2 = srs.review(card, 3, due, opts)
+    assert (due2 - due).days > (due - d0).days        # intervalli crescenti
+    _, due_again = srs.review(card2, 1, due2, opts)
+    assert due_again == due2 + timedelta(days=1)      # "Di nuovo" → domani
+    assert srs.suggested_rating(55) == 1 and srs.suggested_rating(70) == 2
+    assert srs.suggested_rating(80) == 3 and srs.suggested_rating(95) == 4
+
+
+def test_srs_never_after_exam():
+    d0, exam = date(2026, 1, 10), date(2026, 1, 20)
+    opts = dict(db.DEFAULT_OPTIONS, fuzz=False)
+    card = None
+    for _ in range(3):
+        card, due = srs.review(card, 4, d0, opts, exam)
+        assert due < exam
+    # bilanciamento: sceglie il giorno meno carico nella finestra finale
+    load = {date(2026, 1, 19): 5, date(2026, 1, 18): 5, date(2026, 1, 17): 0, date(2026, 1, 16): 5}
+    _, due = srs.review(card, 4, d0, opts, exam, load)
+    assert due == date(2026, 1, 17)
+
+
+# ------------------------------------------------------------------ piano
+TOPICS = [{"id": i, "titolo": f"T{i}", "parole": 1500, "minuti": 40, "anteprima": ""} for i in range(1, 11)]
+
+
+def test_fallback_plan_respects_deadline_and_rest():
+    today, exam = date(2026, 1, 5), date(2026, 2, 14)   # 40 giorni
+    plan = planner.fallback_plan(TOPICS, today, exam, db.DEFAULT_OPTIONS)
+    days = [date.fromisoformat(a["data_studio"]) for a in plan["argomenti"]]
+    assert len(days) == 10 and days == sorted(days)
+    assert max(days) <= planner.intro_deadline(today, exam)
+    assert all(d.weekday() != 6 for d in days)
+
+
+def test_ai_plan_validated_and_completed():
+    today, exam = date(2026, 1, 5), date(2026, 2, 14)
+    resp = {"strategia": "s", "fasi": [], "argomenti": [
+        {"id": i, "data_studio": "2025-12-01" if i == 1 else "2026-01-10", "priorita": "alta" if i < 3 else "xx"}
+        for i in range(1, 10)]}  # manca l'id 10, data passata per l'id 1, priorità non valida
+    client, calls = fake_client([json.dumps(resp)])
+    plan = planner.make_plan("Esame", "clinico", TOPICS, today, exam, db.DEFAULT_OPTIONS, cli=client)
+    by = {a["id"]: a for a in plan["argomenti"]}
+    assert set(by) == set(range(1, 11))
+    assert by[1]["data_studio"] == "2026-01-05" and by[1]["priorita"] == "alta" and by[5]["priorita"] == "media"
+
+
+def test_plan_prompt_includes_personal_hints():
+    today, exam = date(2026, 1, 5), date(2026, 2, 14)
+    resp = {"strategia": "s", "fasi": [], "argomenti": [{"id": i, "data_studio": "2026-01-10", "priorita": "media"}
+                                                         for i in range(1, 11)]}
+    client, calls = fake_client([json.dumps(resp)])
+    opts = dict(db.DEFAULT_OPTIONS, indicazioni_piano="Lascia la NPI per ultima")
+    planner.make_plan("Esame", "clinico", TOPICS, today, exam, opts, cli=client)
+    assert "Lascia la NPI per ultima" in calls[0]["messages"][-1]["content"]
+    client, calls = fake_client([json.dumps(resp)])
+    planner.make_plan("Esame", "clinico", TOPICS, today, exam, db.DEFAULT_OPTIONS, cli=client)
+    assert "Indicazioni personali" not in calls[0]["messages"][-1]["content"]
+
+
+def test_ai_split_locates_boundaries():
+    text = ("Lo scompenso cardiaco è una sindrome clinica in cui il cuore non riesce a garantire la gittata. " * 30 +
+            "La cardiopatia ischemica comprende angina stabile, instabile e infarto miocardico acuto. " * 30)
+    resp = {"argomenti": [{"titolo": "Scompenso", "inizio": "Lo scompenso cardiaco è una sindrome clinica"},
+                          {"titolo": "Ischemia", "inizio": "La  cardiopatia ischemica comprende angina"}]}
+    client, _ = fake_client([json.dumps(resp)])
+    parts = planner.ai_split(text, cli=client)
+    assert [p[0] for p in parts] == ["Scompenso", "Ischemia"]
+    assert parts[1][1].startswith("La cardiopatia ischemica")
+    assert planner.words(parts[0][1]) + planner.words(parts[1][1]) == planner.words(text)
+
+
+# ------------------------------------------------------------------ archivio e coda
+def test_db_queue_like_anki(tmp_path):
+    con = db.connect(tmp_path / "t.db")
+    t = date.today()
+    eid = db.add_exam(con, "Medicina interna", t + timedelta(days=30), "clinico", {"nuovi_al_giorno": 2})
+    ids = [db.add_chapter(con, eid, f"C{i}", "testo " * 100, i) for i in range(4)]
+    db.update_chapter(con, ids[3], planned_date=(t + timedelta(days=5)).isoformat())   # futuro: non oggi
+    ex = db.exam(con, eid)
+    q = db.queue(con, eid, ex["options"])
+    assert [c["id"] for c in q["nuovi"]] == ids[:2] and q["ripassi"] == []
+    # studio il primo: la quota di nuovi scende
+    sid = db.add_session(con, ids[0], "", FLUENT.to_dict(), "x", {"fluency_score": 90}, {"totale": 85, "esito": {"voto": 26}})
+    card, due = srs.review(None, 3, t, ex["options"], ex["exam_date_d"])
+    db.apply_rating(con, sid, ids[0], 3, card, due, 85)
+    q = db.queue(con, eid, ex["options"])
+    assert [c["id"] for c in q["nuovi"]] == [ids[1]]
+    # rimanda e sospendi
+    db.update_chapter(con, ids[1], buried_until=(t + timedelta(days=1)).isoformat())
+    db.update_chapter(con, ids[2], suspended=1)
+    assert db.queue(con, eid, ex["options"])["nuovi"] == []
+    # il ripasso compare quando scade
+    q = db.queue(con, eid, ex["options"], today=due)
+    assert ids[0] in [c["id"] for c in q["ripassi"]]
+    db.reset_chapter(con, ids[0])
+    assert db.chapter(con, ids[0])["due"] is None
+    assert db.sessions(con, exam_id=eid)[0]["voto"] == 26
+
+
+def test_v1_database_is_backed_up(tmp_path):
+    import sqlite3
+    p = tmp_path / "tutor.db"
+    old = sqlite3.connect(p)
+    old.execute("CREATE TABLE chapters (id INTEGER PRIMARY KEY, title TEXT)")
+    old.commit(); old.close()
+    con = db.connect(p)
+    assert (tmp_path / "tutor_v1_backup.db").exists()
+    assert db.exams(con) == []
+
+
+def test_split_chapters():
+    txt = "# Il rene\nanatomia...\n# Il nefrone\nfunzione...\nCapitolo 3 Filtrazione\nGFR..."
+    parts = text_extract.split_chapters(txt)
+    assert [p[0] for p in parts] == ["Il rene", "Il nefrone", "Capitolo 3 Filtrazione"]
+
+
+def test_model_reported():
+    from tutor import deepseek
+    client, _ = fake_client([eval_json(8)])
+    ev = evaluate.evaluate("t", "x", "y", fluency.compute(FLUENT).to_dict(), "clinico", "", RUBRIC, client=client, model="deepseek-flash")
+    assert ev["modello_usato"] == "deepseek-flash"
+    assert deepseek.is_v41_flash("deepseek-v4.1-flash-1214") and deepseek.is_v41_flash("deepseek-flash")
+    assert not deepseek.is_v41_flash("deepseek-v4-pro")
+
+
+def test_model_selection(tmp_path, monkeypatch):
+    from tutor import deepseek
+    monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "s.json")
+    assert deepseek.current_model() == "deepseek-flash"
+    deepseek.set_model("deepseek-v4-pro")
+    assert deepseek.current_model() == "deepseek-v4-pro"
+    client, calls = fake_client([eval_json(8)])
+    ev = evaluate.evaluate("t", "x", "y", fluency.compute(FLUENT).to_dict(), "clinico", "", RUBRIC, client=client)
+    assert calls[0]["model"] == "deepseek-v4-pro" and ev["modello_usato"] == "deepseek-v4-pro"
+
+
+def test_usage_recorded_with_cost(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from tutor import usage
+    db_path = tmp_path / "u.db"
+    u = SimpleNamespace(prompt_tokens=10000, completion_tokens=2000, prompt_cache_hit_tokens=4000,
+                        prompt_cache_miss_tokens=6000, completion_tokens_details=SimpleNamespace(reasoning_tokens=500))
+    resp = SimpleNamespace(usage=u, model="deepseek-flash")
+    usage.record(resp, "deepseek-flash", "valutazione", "Nefrone", path=db_path)
+    r = usage.rows(db_path)[0]
+    assert (r["prompt_tokens"], r["cache_hit_tokens"], r["completion_tokens"], r["reasoning_tokens"]) == (10000, 4000, 2000, 500)
+    full = (4000 * 0.006 + 6000 * 0.30 + 2000 * 1.20) / 1e6
+    assert abs(r["cost_usd"] - (full if r["peak"] else full / 2)) < 1e-12
+    assert usage.is_peak(datetime(2026, 12, 18, 7, tzinfo=timezone.utc))          # venerdì 07 UTC
+    assert not usage.is_peak(datetime(2026, 12, 19, 7, tzinfo=timezone.utc))      # sabato
+    assert usage.cost("deepseek-v4-pro", 0, 1_000_000, 0, True) == 1.32
+    usage.clear(db_path)
+    assert usage.rows(db_path) == []
+
+
+def test_clear_plan(tmp_path):
+    con = db.connect(tmp_path / "t.db")
+    t = date.today()
+    eid = db.add_exam(con, "E", t + timedelta(days=20), "clinico")
+    a, b = db.add_chapter(con, eid, "A", "x"), db.add_chapter(con, eid, "B", "y")
+    db.update_chapter(con, a, planned_date=t.isoformat(), priority="alta")
+    db.update_exam(con, eid, plan={"strategia": "s", "argomenti": []})
+    sid = db.add_session(con, b, "", FLUENT.to_dict(), "x", {"fluency_score": 1}, {"totale": 70})
+    card, due = srs.review(None, 3, t, db.DEFAULT_OPTIONS)
+    db.apply_rating(con, sid, b, 3, card, due, 70)
+    db.clear_plan(con, eid)
+    assert db.exam(con, eid)["plan"] is None and db.chapter(con, a)["planned_date"] is None
+    assert db.chapter(con, a)["priority"] == "media" and db.chapter(con, b)["due"] is not None
+    db.clear_plan(con, eid, reset_progress=True)
+    assert db.chapter(con, b)["due"] is None and db.sessions(con, exam_id=eid) == []
+    assert len(db.chapters(con, eid)) == 2
+
+
+def test_exam_cost_estimate():
+    from tutor import estimate
+    t = date(2026, 1, 1)
+    opts = dict(db.DEFAULT_OPTIONS)
+    n = estimate.reps_until_exam(t, t + timedelta(days=40), opts)
+    assert 3 <= n <= 8
+    assert estimate.reps_until_exam(t, t + timedelta(days=5), opts) < n
+    chs = [{"text": "parola " * 2000, "planned_date": t.isoformat(), "due": None, "suspended": 0} for _ in range(10)]
+    tok = estimate.exam_tokens(chs, t + timedelta(days=40), opts, today=t)
+    flash = estimate.exam_cost(tok, "deepseek-flash")
+    pro = estimate.exam_cost(tok, "deepseek-v4-pro")
+    assert flash[0] * 2 == pytest.approx(flash[1]) and pro[1] > flash[1] * 2
+    assert 0.01 < flash[1] < 5
+
+
+# ------------------------------------------------------------------ calendario e adattamento
+CAL = dict(db.DEFAULT_OPTIONS, fuzz=False, minuti_al_giorno=120,
+           livelli_settimana={"0": "normale", "1": "normale", "2": "normale", "3": "normale", "4": "normale",
+                              "5": "ridotto", "6": "riposo"},
+           giorni_speciali={"2026-01-07": "riposo", "2026-01-08": "ridotto"})
+
+
+def test_agenda_levels_and_holidays():
+    from tutor import agenda
+    assert agenda.level(date(2026, 1, 11), CAL) == "riposo"          # domenica
+    assert agenda.level(date(2026, 1, 7), CAL) == "riposo"           # data speciale (mercoledì)
+    assert agenda.capacity(date(2026, 1, 8), CAL) == 60              # ridotto = 50%
+    assert agenda.capacity(date(2026, 1, 5), CAL) == 120
+    h = agenda.italian_holidays(date(2026, 1, 1), date(2026, 12, 31))
+    assert h["2026-04-05"] == "Pasqua" and h["2026-04-06"] == "Pasquetta" and "2026-12-25" in h
+    # opzioni della versione precedente
+    assert agenda.weekday_levels({"giorni_riposo": [5, 6]})[5] == "riposo"
+
+
+def test_reviews_never_on_rest_days():
+    from tutor import agenda
+    d0, exam = date(2026, 1, 5), date(2026, 3, 1)
+    card = None
+    day = d0
+    while day < exam - timedelta(days=1):
+        card, due = srs.review(card, 3, day, CAL, exam)
+        assert not agenda.is_rest(due, CAL) and due < exam
+        day = due
+    # "Di nuovo" il sabato → domani sarebbe domenica (riposo) → lunedì
+    _, due = srs.review(card, 1, date(2026, 1, 10), CAL, exam)
+    assert due == date(2026, 1, 12)
+
+
+def test_plan_respects_calendar_capacity():
+    from tutor import agenda
+    today, exam = date(2026, 1, 5), date(2026, 2, 20)
+    plan = planner.fallback_plan(TOPICS, today, exam, CAL)
+    days = [date.fromisoformat(a["data_studio"]) for a in plan["argomenti"]]
+    assert not any(agenda.is_rest(d, CAL) for d in days)
+    per_day = {}
+    for a in plan["argomenti"]:
+        per_day[a["data_studio"]] = per_day.get(a["data_studio"], 0) + 40
+    # ogni giorno: al massimo la quota per i nuovi (+ mezzo argomento di tolleranza)
+    for d, m in per_day.items():
+        assert m <= agenda.capacity(date.fromisoformat(d), CAL) * planner.NEW_SHARE + 20
+
+
+def test_adapt_moves_plan_and_reviews(tmp_path):
+    from tutor import adapt, agenda
+    con = db.connect(tmp_path / "t.db")
+    t = date(2026, 1, 5)
+    eid = db.add_exam(con, "E", date(2026, 2, 20), "clinico", {"minuti_al_giorno": 120})
+    ids = [db.add_chapter(con, eid, f"C{i}", "parola " * 1500, i) for i in range(6)]
+    ex = db.exam(con, eid)
+    plan = planner.fallback_plan([{"id": i, "minuti": 40} for i in ids], t, ex["exam_date_d"], ex["options"])
+    for a in plan["argomenti"]:
+        db.update_chapter(con, a["id"], planned_date=a["data_studio"])
+    card, due = srs.review(None, 3, t, ex["options"], ex["exam_date_d"])
+    db.apply_rating(con, None, ids[0], 3, card, due, 80, today=t)
+    # l'utente dichiara riposo proprio il giorno del ripasso e i primi giorni di studio
+    rest_days = {due.isoformat(): "riposo", "2026-01-06": "riposo"}
+    db.update_exam(con, eid, options=dict(ex["options"], giorni_speciali=rest_days))
+    r = adapt.adapt(con, eid, t)
+    ex = db.exam(con, eid)
+    assert r["ripassi_spostati"] == 1
+    for c in db.chapters(con, eid):
+        d = date.fromisoformat(c["due"] or c["planned_date"])
+        assert not agenda.is_rest(d, ex["options"])
+    # giorni saltati: due giorni dopo, gli argomenti rimasti indietro vengono ridistribuiti da oggi
+    later = date(2026, 1, 9)
+    assert adapt.needs_daily_adapt(con, eid, later)
+    adapt.adapt(con, eid, later)
+    assert all(c["planned_date"] >= later.isoformat() for c in db.chapters(con, eid) if c["due"] is None)
+    assert not adapt.needs_daily_adapt(con, eid, later)
+
+
+def test_queue_on_rest_and_reduced_days(tmp_path):
+    con = db.connect(tmp_path / "t.db")
+    eid = db.add_exam(con, "E", date(2026, 2, 20), "clinico", dict(CAL, max_ripassi_al_giorno=10))
+    db.add_chapter(con, eid, "A", "x")
+    ex = db.exam(con, eid)
+    assert db.queue(con, eid, ex["options"], today=date(2026, 1, 11))["riposo"]      # domenica
+    q = db.queue(con, eid, ex["options"], today=date(2026, 1, 10))                    # sabato ridotto
+    assert q["ridotto"] and len(q["nuovi"]) == 1
+
+
+# ------------------------------------------------------------------ ritmo in argomenti, revlog, simulatore
+def test_new_caps_follow_topics_per_day_and_calendar():
+    from tutor import agenda
+    opts = dict(db.DEFAULT_OPTIONS, nuovi_al_giorno=2,
+                livelli_settimana={"0": "normale", "1": "normale", "2": "normale", "3": "normale", "4": "normale",
+                                   "5": "ridotto", "6": "riposo"}, fattore_ridotto=0.5)
+    start = date(2026, 1, 5)  # lunedì
+    days = agenda.study_days(start, start + timedelta(days=13), opts)
+    caps = planner.new_caps(days, opts)
+    assert caps[:6] == [2, 2, 2, 2, 2, 1] and len(days) == 12
+    topics = [{"id": i, "minuti": 30} for i in range(11)]
+    dates, overload = planner.distribute(topics, start, start + timedelta(days=40), opts)
+    per = {}
+    for d in dates.values():
+        per[d] = per.get(d, 0) + 1
+    assert max(per.values()) == 2 and per["2026-01-10"] == 1 and "2026-01-11" not in per
+    assert planner.suggest_new_per_day(60, start, start + timedelta(days=20), opts) >= 4
+
+
+def test_revlog_and_card_info():
+    from tutor import cardinfo
+    con = db.connect(":memory:")
+    t = date(2026, 1, 5)
+    eid = db.add_exam(con, "E", t + timedelta(days=30), "clinico", dict(db.DEFAULT_OPTIONS))
+    cid = db.add_chapter(con, eid, "Scompenso", "testo " * 500)
+    opts = db.exam(con, eid)["options"]
+    for off, r in [(0, 3), (3, 1), (4, 3)]:
+        ch = db.chapter(con, cid)
+        cj, due = srs.review(ch["card_json"], r, t + timedelta(days=off), opts, t + timedelta(days=30))
+        db.apply_rating(con, None, cid, r, cj, due, 70, t + timedelta(days=off))
+    log = db.revlog(con, cid)
+    assert [x["kind"] for x in log] == ["Nuovo", "Ripasso", "Riapprendimento"]
+    assert log[0]["retrievability"] is None and 0 < log[1]["retrievability"] < 1 and log[2]["stability"] > 0
+    curve = cardinfo.memory_curve(log, t + timedelta(days=5))
+    assert curve and curve[0]["ricordo"] == 100
+    s = cardinfo.summary(db.chapter(con, cid), log, t + timedelta(days=5))
+    assert s["review"] == 3 and s["dimenticato"] == 1
+
+
+def test_simulator_counts_reviews_and_memory():
+    from tutor import simulate
+    opts = dict(db.DEFAULT_OPTIONS)
+    cards = [simulate.SimCard(i, None, None, 20, 8) for i in range(10)]
+    rows = simulate.run(cards, date(2026, 1, 5), 30, opts, 2, 20, 0.9, 180, runs=3, exam=date(2026, 2, 4))
+    assert len(rows) == 30
+    assert abs(sum(r["nuovi"] for r in rows) - 10) < 1e-6
+    assert sum(r["ripassi"] for r in rows) > 10
+    s = simulate.summary(rows, 10)
+    assert 0.5 < s["ritenzione_finale"] <= 1
+
+
+def test_migration_v2_keeps_data(tmp_path):
+    import sqlite3
+    p = tmp_path / "t.db"
+    con = db.connect(str(p))
+    eid = db.add_exam(con, "E", date(2026, 2, 1), "clinico")
+    cid = db.add_chapter(con, eid, "A", "x")
+    con.execute("INSERT INTO sessions(chapter_id, created_at, rating, total, metrics_json) VALUES (?,?,?,?,?)",
+                (cid, "2026-01-05T10:00:00", 3, 80, "{}"))
+    con.execute("DROP TABLE revlog")
+    con.execute("PRAGMA user_version = 2")
+    con.commit()
+    con.close()
+    con = db.connect(str(p))
+    assert db.exams(con) and len(db.revlog(con, cid)) == 1
+
+
+# ------------------------------------------------------------------ indice dei capitoli
+PSI = ("La schizofrenia è un disturbo psicotico cronico caratterizzato da deliri e allucinazioni. " * 60 +
+       "Il disturbo bipolare alterna episodi maniacali ed episodi depressivi maggiori nel corso della vita. " * 60 +
+       "L'autismo è un disturbo del neurosviluppo con deficit della comunicazione sociale e interessi ristretti. " * 60)
+
+
+def test_build_index_reads_all_chunks_and_sections(monkeypatch):
+    monkeypatch.setattr(planner, "INDEX_CHUNK_CHARS", 5000)
+    seen = []
+
+    def answer(kw):
+        u = kw["messages"][-1]["content"]
+        seen.append(u)
+        caps = []
+        if "La schizofrenia è un disturbo psicotico" in u and not caps:
+            caps.append({"sezione": "Psichiatria", "titolo": "Schizofrenia", "inizio": "La schizofrenia è un disturbo psicotico cronico"})
+        if "Il disturbo bipolare alterna" in u:
+            caps.append({"sezione": "Psichiatria", "titolo": "Disturbo bipolare", "inizio": "Il disturbo bipolare alterna episodi maniacali"})
+        if "L'autismo è un disturbo" in u:
+            caps.append({"sezione": "Neuropsichiatria infantile", "titolo": "Autismo", "inizio": "L'autismo è un disturbo del neurosviluppo"})
+        return json.dumps({"capitoli": caps or [{"sezione": "", "titolo": "x", "inizio": "zzzz non presente"}]})
+    client, calls = fake_client([answer])
+    chs = planner.build_index("psichiatria.pdf", PSI, cli=client)
+    assert len(calls) == len(planner._chunks(PSI)) >= 3
+    assert [c["titolo"] for c in chs] == ["Schizofrenia", "Disturbo bipolare", "Autismo"]
+    assert chs[2]["sezione"] == "Neuropsichiatria infantile" and all(c["parole"] > 500 for c in chs)
+    assert "Segmento in corso" in seen[1]
+
+
+def test_build_index_error_is_explained():
+    class Boom(Exception):
+        status_code = 402
+    def create(**kw):
+        raise Boom("Insufficient Balance")
+    cli = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(planner.IndexError_) as e:
+        planner.build_index("a.pdf", PSI, cli=cli)
+    assert "Credito DeepSeek esaurito" in str(e.value)
+
+
+def test_local_index_splits_long_files_by_length():
+    chs = planner.local_index("psicologia.pdf", "Parola di psicologia generale. " * 3000)
+    assert len(chs) >= 4 and all(c["parole"] <= 3100 for c in chs)
+    assert chs[0]["titolo"].startswith("psicologia – parte")
+
+
+def _fixture_segs():
+    d = json.loads((Path(__file__).parent / "fixtures" / "indice_psichiatria.json").read_text())
+    segs = [{"file": f, "sezione": z, "titolo": t, "testo": "parola " * n, "parole": n} for f, z, t, n in d["segmenti"]]
+    return segs, d["riferimento"]
+
+
+def test_family_key_and_aspects():
+    assert planner.same_family("Disturbo bipolare – clinica", "Disturbo bipolare – terapia")
+    assert planner.same_family("Depressione: epidemiologia", "Depressione: clinica e diagnosi")
+    assert planner.same_family("Disturbi d’ansia – aspetti generali", "Disturbi d’ansia: agorafobia")
+    assert not planner.same_family("Disturbi della comunicazione", "Disturbi dello spettro autistico")
+    assert not planner.same_family("Disturbi – clinica", "Disturbi dello spettro autistico")
+    assert planner.is_aspect_title("Terapia farmacologica") and planner.is_aspect_title("Diagnosi differenziale")
+    assert not planner.is_aspect_title("Sindrome di Down")
+
+
+def test_parse_reference_from_riassunti_sommario():
+    txt = "RIASSUNTI\nSommario\nDepressione: ........ 3\nPsicosi: ....... 33\nDisturbi da tic (DT): .... 45\n"
+    assert planner.reference_from_text(txt).splitlines() == ["Depressione", "Psicosi", "Disturbi da tic (DT)"]
+    assert planner.parse_reference("1. Depressione\n• ADHD\nSommario\n\n2025") == ["Depressione", "ADHD"]
+
+
+def test_merge_family_runs_on_real_wrong_index():
+    segs, _ = _fixture_segs()
+    blocks = planner.merge_family_runs(segs)
+    assert len(segs) == 128 and len(blocks) < 100
+    bip = [b for b in blocks if b["titolo"].startswith("Disturbo bipolare")]
+    assert len(bip) == 1 and bip[0]["segmenti"] == 4
+    assert sum(b["parole"] for b in blocks) == sum(s["parole"] for s in segs)
+
+
+def test_group_index_rejects_paragraphs_as_chapters_and_corrects():
+    segs, ref = _fixture_segs()
+    blocks = planner.merge_family_runs(segs)
+    bad = json.dumps({"capitoli": [{"inizio": i, "titolo": b["titolo"]} for i, b in enumerate(blocks)]})
+
+    def good(kw):   # 2° tentativo: un capitolo per voce, iniziando dove la sezione cambia malattia
+        caps, last = [], None
+        for i, b in enumerate(blocks):
+            key = next((r for r in ref if planner.same_family(r, b["titolo"])), None)
+            if i == 0 or b["file"] != blocks[i - 1]["file"] or (key and key != last) or (
+                    b["file"] == "psicologia.pdf" and i % 5 == 0):
+                caps.append({"inizio": i, "titolo": key or b["titolo"], "escludi": "Domande" in b["titolo"]})
+                last = key
+        return json.dumps({"capitoli": caps})
+    client, calls = fake_client([bad, good])
+    chs = planner.group_index(segs, cli=client)
+    assert len(calls) == 2
+    fb = calls[-1]["messages"][-1]["content"]
+    assert "troppi" in fb and "paragrafi" in fb
+    big = [c for c in chs if c["file"] == "psichiatria.pdf"]
+    assert len(big) <= 34
+    assert sum(c["parole"] for c in chs) == sum(s["parole"] for s in segs)
+
+
+def test_group_index_falls_back_to_family_merge_when_deepseek_keeps_failing():
+    segs = [{"file": "psi.pdf", "sezione": "Psichiatria", "titolo": t, "testo": f"{t} " * 400}
+            for t in ["Psicosi – classificazione", "Schizofrenia – clinica", "Disturbi dello spettro della schizofrenia",
+                      "ADHD – clinica"]]
+    resp = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Psicosi"}, {"inizio": 1, "titolo": "Psicosi – schizofrenia"},
+                                    {"inizio": 2, "titolo": "Psicosi – spettro"}, {"inizio": 3, "titolo": "ADHD"}]})
+    client, calls = fake_client([resp])
+    chs = planner.group_index(segs, cli=client)
+    assert len(calls) == 3            # DeepSeek riceve due volte gli errori, poi l'app ripara da sola
+    assert "stessa malattia" in calls[-1]["messages"][-1]["content"]
+    assert [c["titolo"] for c in chs] == ["Psicosi", "ADHD"]
+    assert chs[0]["segmenti"] == 3 and "spettro" in chs[0]["testo"]
+
+
+def test_group_index_with_reference_index():
+    segs = [{"file": "psi.pdf", "sezione": "Psichiatria", "titolo": t, "testo": "parola " * 1500}
+            for t in ["Disturbi d’ansia – generalità", "Disturbo di panico", "Fobia sociale", "Psicosi – classificazione",
+                      "Schizofrenia – clinica"]]
+    segs.append({"file": "psico.pdf", "sezione": "Psicologia", "titolo": "Memoria", "testo": "memoria " * 1500})
+    first = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Disturbi d'ansia"}, {"inizio": 1, "titolo": "Disturbo di panico"},
+                                     {"inizio": 3, "titolo": "Psicosi"}, {"inizio": 5, "titolo": "Memoria"}]})
+    second = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Disturbi d'ansia"}, {"inizio": 3, "titolo": "Psicosi"},
+                                      {"inizio": 5, "titolo": "Memoria", "sezione": "Psicologia"}]})
+    client, calls = fake_client([first, second])
+    chs = planner.group_index(segs, cli=client, reference="Disturbi d'ansia ....... 14\nPsicosi ....... 33")
+    assert "INDICE DI RIFERIMENTO" in calls[0]["messages"][0]["content"] and "- Psicosi" in calls[0]["messages"][0]["content"]
+    assert "Disturbo di panico" in calls[-1]["messages"][-1]["content"]
+    assert [c["titolo"] for c in chs] == ["Disturbi d'ansia", "Psicosi", "Memoria"]
+    assert chs[0]["segmenti"] == 3 and chs[2]["file"] == "psico.pdf"
+
+
+def test_assign_pages_from_pdf_page_words():
+    chs = [{"file": "a.pdf", "titolo": t, "testo": "parola " * n} for t, n in [("A", 1000), ("B", 500), ("C", 1500)]]
+    planner.assign_pages(chs, {"a.pdf": [500] * 6})
+    assert [c["pagine"] for c in chs] == [2, 1, 3]
+    assert (chs[0]["pag_da"], chs[0]["pag_a"]) == (1, 2) and (chs[2]["pag_da"], chs[2]["pag_a"]) == (4, 6)
+    assert planner.fmt_pages(chs[2]) == "3 pag. (p. 4–6)"
+
+
+def test_extract_with_pages_estimates_for_txt():
+    text, pw, est = text_extract.extract_with_pages("a.txt", ("parola " * 1000).encode())
+    assert est and pw == [400, 400, 200]
+
+
+def test_chapter_pages_saved_and_migrated(tmp_path):
+    con = db.connect(str(tmp_path / "p.db"))
+    eid = db.add_exam(con, "E", date(2026, 2, 1), "clinico")
+    cid = db.add_chapter(con, eid, "A", "x", 0, 6.5, 12, 18)
+    c = db.chapter(con, cid)
+    assert (c["pages"], c["page_from"], c["page_to"]) == (6.5, 12, 18)
+
+
+# ------------------------------------------------------------------ risposte vuote o tagliate di DeepSeek
+def test_json_call_retries_empty_and_truncated_answers():
+    from tutor import deepseek
+    client, calls = fake_client(["", ('{"a": 1', "length"), '{"a": 2}'])
+    out = deepseek.json_call("s", "u", cli=client, max_tokens=6000, effort="low")
+    assert out["a"] == 2 and len(calls) == 3
+    assert calls[0]["max_tokens"] == 6000 and calls[2]["max_tokens"] == 12000   # dopo «length» limite doppio
+    assert calls[0]["reasoning_effort"] == "low"
+    assert len(calls[2]["messages"]) == 2           # nessun finto «Risposta non valida» per le risposte vuote
+    client2, calls2 = fake_client(['{"a": 1}'])
+    deepseek.json_call("s", "u", cli=client2, thinking=False)
+    assert calls2[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+def test_json_call_gives_clear_error_after_repeated_empty_answers():
+    from tutor import deepseek
+    client, calls = fake_client([("", "length")])
+    with pytest.raises(RuntimeError) as e:
+        deepseek.json_call("s", "u", cli=client, max_tokens=6000)
+    assert len(calls) == 4 and "senza un json utilizzabile" in str(e.value)
+    assert "Riprova tra qualche minuto" in deepseek.explain_error(e.value)
+
+
+def test_json_call_reads_json_inside_code_fence():
+    from tutor import deepseek
+    client, _ = fake_client(['Ecco:\n```json\n{"ok": true}\n```'])
+    assert deepseek.json_call("s", "u", cli=client)["ok"] is True
+
+
+def test_build_index_halves_block_when_answers_stay_empty_and_caches(monkeypatch):
+    monkeypatch.setattr(planner, "INDEX_CHUNK_CHARS", 20000)
+    text = "Depressione. " + "La depressione è frequente. " * 700      # ~20k caratteri: un blocco
+    def answer(kw):
+        u = kw["messages"][-1]["content"]
+        if "parte" not in u:
+            return ""                                                   # blocco intero: sempre vuoto
+        return json.dumps({"capitoli": [{"sezione": "Psichiatria", "titolo": "Depressione",
+                                         "inizio": "Depressione. La depressione è frequente."}]}) if "parte 1" in u \
+            else json.dumps({"capitoli": [{"titolo": "Depressione", "inizio": ""}]})
+    client, calls = fake_client([answer])
+    chs = planner.build_index("psi.pdf", text, cli=client)
+    assert chs and chs[0]["titolo"] == "Depressione" and sum(c["parole"] for c in chs) == planner.words(text)
+    n = len(calls)
+    planner.build_index("psi.pdf", text, cli=client)                    # seconda volta: dalla cache
+    assert len(calls) == n + 4                                          # solo il blocco intero (vuoto) viene richiesto
+
+
+def test_build_index_keeps_short_segment_of_a_new_disease():
+    body = lambda w, n: (w + " ") * n
+    text = ("Depressione clinica. " + body("depressione", 600) + "\nTrattamento IMAO. " + body("imao", 120)
+            + "\nDisturbo bipolare definizione. " + body("bipolare", 150) + "\nDisturbo bipolare clinica. "
+            + body("mania", 500))
+    resp = json.dumps({"capitoli": [
+        {"sezione": "Psichiatria", "titolo": "Depressione – clinica", "inizio": "Depressione clinica."},
+        {"sezione": "Psichiatria", "titolo": "Trattamento – IMAO", "inizio": "Trattamento IMAO."},
+        {"sezione": "Psichiatria", "titolo": "Disturbo bipolare – definizione", "inizio": "Disturbo bipolare definizione."},
+        {"sezione": "Psichiatria", "titolo": "Disturbo bipolare – clinica", "inizio": "Disturbo bipolare clinica."}]})
+    client, _ = fake_client([resp])
+    chs = planner.build_index("psi.pdf", text, cli=client)
+    assert [c["titolo"] for c in chs] == ["Depressione – clinica", "Disturbo bipolare – definizione"]
+    assert "imao" in chs[0]["testo"] and "bipolare" not in chs[0]["testo"]   # pezzo corto di malattia nuova: non va indietro
+    assert "mania" in chs[1]["testo"] and chs[1]["testo"].startswith("Disturbo bipolare definizione")
+    assert planner.is_aspect_title("Trattamento – IMAO") and not planner.is_aspect_title("Depressione – terapia")
+
+
+def _five_blocks():
+    return [{"file": "psi.pdf", "sezione": "Psichiatria", "titolo": t, "testo": f"{t} " + "parola " * 1500}
+            for t in ["Depressione", "Disturbo bipolare", "Disturbi d’ansia", "Disturbo di panico", "PTSD"]]
+
+
+def test_group_index_fixes_off_by_one_start_with_first_block_title():
+    resp = json.dumps({"capitoli": [
+        {"inizio": 0, "primo_blocco": "Depressione", "titolo": "Depressione"},
+        {"inizio": 1, "primo_blocco": "Disturbo bipolare", "titolo": "Disturbi bipolari"},
+        {"inizio": 3, "primo_blocco": "Disturbi d’ansia", "titolo": "Disturbi d'ansia"},   # numero sbagliato di 1
+        {"inizio": 4, "primo_blocco": "PTSD", "titolo": "PTSD"}]})
+    client, calls = fake_client([resp])
+    chs = planner.group_index(_five_blocks(), cli=client)
+    assert len(calls) == 1
+    assert [c["titolo"] for c in chs] == ["Depressione", "Disturbi bipolari", "Disturbi d'ansia", "PTSD"]
+    assert chs[1]["segmenti"] == 1 and chs[2]["segmenti"] == 2 and "panico" in chs[2]["testo"]
+    assert "inizia: «Depressione parola" in calls[0]["messages"][1]["content"]
+
+
+def test_group_index_moves_boundary_by_topic_when_number_is_wrong():
+    resp = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Depressione"}, {"inizio": 1, "titolo": "Disturbi bipolari"},
+                                    {"inizio": 3, "titolo": "Disturbi d'ansia"}, {"inizio": 4, "titolo": "PTSD"}]})
+    client, _ = fake_client([resp])
+    chs = planner.group_index(_five_blocks(), cli=client)
+    assert [c["segmenti"] for c in chs] == [1, 1, 2, 1]        # «Disturbi d’ansia» torna nel suo capitolo
+
+
+def test_fix_pdf_spacing_one_word_per_line():
+    raw = "La\n \nTEC\n \nè\n \nben\n \ntollerata.\n \n \nDISTURBI\n \nBIPOLARI\n \nA\n \ndifferenza\n \ndell’\nunipolare"
+    assert text_extract.fix_pdf_spacing(raw) == "La TEC è ben tollerata.\n\nDISTURBI BIPOLARI A differenza dell’unipolare"
+    normal = "Testo normale\nsu più righe.\n\nNuovo paragrafo."
+    assert text_extract.fix_pdf_spacing(normal) == normal
+
+
+def test_build_index_moves_caps_heading_and_strips_subject_prefix():
+    text = ("Disturbo bipolare clinica. " + "mania " * 400 + "DISTURBI D’ANSIA L’ansia è un'emozione. " + "ansia " * 300
+            + "\nModelli dell'ansia. " + "modello " * 400 + "\nMalformazioni cerebrali. " + "malformazione " * 170
+            + "\nParalisi cerebrale. " + "paralisi " * 500)
+    resp = json.dumps({"capitoli": [
+        {"sezione": "Psichiatria", "titolo": "Psichiatria – Disturbo bipolare – clinica", "inizio": "Disturbo bipolare clinica."},
+        {"sezione": "Psichiatria", "titolo": "Disturbi d’ansia – modelli eziopatogenetici", "inizio": "Modelli dell'ansia."},
+        {"sezione": "Neuropsichiatria infantile", "titolo": "Neuropsichiatria infantile – malformazioni cerebrali",
+         "inizio": "Malformazioni cerebrali."},
+        {"sezione": "Neuropsichiatria infantile", "titolo": "Neuropsichiatria infantile – paralisi cerebrale infantile",
+         "inizio": "Paralisi cerebrale."}]})
+    client, _ = fake_client([resp])
+    chs = planner.build_index("psi.pdf", text, cli=client)
+    assert [c["titolo"] for c in chs] == ["Disturbo bipolare – clinica", "Disturbi d’ansia – modelli eziopatogenetici",
+                                          "Malformazioni cerebrali", "Paralisi cerebrale infantile"]
+    assert "DISTURBI D’ANSIA" not in chs[0]["testo"] and chs[1]["testo"].startswith("DISTURBI D’ANSIA")
+
+
+def test_reference_index_applies_only_to_files_it_covers():
+    segs = [{"file": "psi.pdf", "sezione": "Psichiatria", "titolo": t, "testo": "parola " * 1500}
+            for t in ["Disturbi d’ansia – generalità", "Psicosi – classificazione"]]
+    segs += [{"file": "psico.pdf", "sezione": "Psicologia", "titolo": t, "testo": "parola " * 1500}
+             for t in ["Intelligenza – definizione", "Memoria – sistemi"]]
+    bad = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Disturbi d'ansia"}, {"inizio": 1, "titolo": "Psicosi"},
+                                   {"inizio": 2, "titolo": "Disturbi d'ansia"}, {"inizio": 3, "titolo": "Memoria"}]})
+    good = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Disturbi d'ansia"}, {"inizio": 1, "titolo": "Psicosi"},
+                                    {"inizio": 2, "titolo": "Intelligenza"}, {"inizio": 3, "titolo": "Memoria"}]})
+    client, calls = fake_client([bad, good])
+    chs = planner.group_index(segs, cli=client, reference="Disturbi d'ansia\nPsicosi")
+    assert "vale SOLO per questi file: «psi.pdf»" in calls[0]["messages"][0]["content"]
+    assert "non è coperto dall'indice di riferimento" in calls[-1]["messages"][-1]["content"]
+    assert [c["titolo"] for c in chs] == ["Disturbi d'ansia", "Psicosi", "Intelligenza", "Memoria"]
+
+
+def test_group_index_follows_student_hints_and_sees_previous_index():
+    blocks = _five_blocks()
+    resp = json.dumps({"capitoli": [{"inizio": i, "primo_blocco": b["titolo"], "titolo": b["titolo"]}
+                                    for i, b in enumerate(blocks)]})
+    client, calls = fake_client([resp])
+    prev = [{"titolo": "Ansia e panico", "testo": "Disturbi d’ansia parola parola", "parole": 3000}]
+    chs = planner.group_index(blocks, cli=client, hints="Disturbo di panico separato dai disturbi d'ansia.",
+                              previous=prev)
+    assert len(calls) == 1
+    system, user = calls[0]["messages"][0]["content"], calls[0]["messages"][1]["content"]
+    assert "INDICAZIONI DELLO STUDENTE" in system and "Disturbo di panico separato" in system
+    assert "Indice proposto la volta precedente" in user and "Ansia e panico" in user
+    assert [c["titolo"] for c in chs][3] == "Disturbo di panico"
+
+
+def test_group_index_without_hints_has_no_student_section():
+    blocks = _five_blocks()
+    resp = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Depressione"}, {"inizio": 1, "titolo": "Disturbi bipolari"},
+                                    {"inizio": 2, "titolo": "Disturbi d'ansia"}, {"inizio": 4, "titolo": "PTSD"}]})
+    client, calls = fake_client([resp])
+    planner.group_index(blocks, cli=client)
+    assert "INDICAZIONI DELLO STUDENTE" not in calls[0]["messages"][0]["content"]
+
+
+def test_plan_keeps_sbobine_sequence_by_default():
+    today, exam = date(2026, 1, 5), date(2026, 2, 14)
+    resp = {"strategia": "s", "fasi": [], "argomenti": [   # DeepSeek mette prima gli ultimi argomenti
+        {"id": i, "data_studio": "2026-01-05" if i > 7 else "2026-01-20", "priorita": "alta" if i > 7 else "media"}
+        for i in range(1, 11)]}
+    client, calls = fake_client([json.dumps(resp)])
+    plan = planner.make_plan("Esame", "clinico", TOPICS, today, exam, db.DEFAULT_OPTIONS, cli=client)
+    order = [a["id"] for a in sorted(plan["argomenti"], key=lambda a: (a["data_studio"], a["id"]))]
+    assert order == list(range(1, 11)) and "sequenza delle sbobine" in calls[0]["messages"][-1]["content"]
+    client, _ = fake_client([json.dumps(resp)])
+    plan = planner.make_plan("Esame", "clinico", TOPICS, today, exam, dict(db.DEFAULT_OPTIONS, ordine_sbobine=False),
+                             cli=client)
+    first = min(plan["argomenti"], key=lambda a: (a["data_studio"], a["id"]))
+    assert first["id"] == 8
+
+
+def test_group_index_asks_for_missing_reference_chapter():
+    blocks = [{"file": "npi.pdf", "sezione": "Neuropsichiatria infantile", "titolo": t, "testo": f"{t} " + "parola " * 1500}
+              for t in ["Sviluppo psicomotorio", "Disturbi del neurosviluppo", "Disabilità intellettiva", "ADHD"]]
+    ref = "Sviluppo psicomotorio ...... 1\nDisturbi del neurosviluppo ...... 5\nDisabilità intellettiva ...... 9\nADHD ...... 12"
+    bad = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Sviluppo psicomotorio"},
+                                   {"inizio": 2, "titolo": "Disabilità intellettiva"}, {"inizio": 3, "titolo": "ADHD"}]})
+    good = json.dumps({"capitoli": [{"inizio": i, "titolo": b["titolo"]} for i, b in enumerate(blocks)]})
+    client, calls = fake_client([bad, good])
+    chs = planner.group_index(blocks, cli=client, reference=ref)
+    assert len(calls) == 2 and "«Disturbi del neurosviluppo»" in calls[1]["messages"][-1]["content"]
+    assert [c["titolo"] for c in chs] == [b["titolo"] for b in blocks]
+
+
+def test_split_at_named_headings_from_reference_and_hints():
+    segs = [{"file": "npi.pdf", "sezione": "NPI", "titolo": "Sviluppo psicomotorio – Griffiths",
+             "testo": "Le scale Griffiths valutano lo sviluppo. " * 30 + "\nDISTURBI DEL NEUROSVILUPPO\nSono un gruppo di "
+                      "condizioni. " * 3},
+            {"file": "npi.pdf", "sezione": "NPI", "titolo": "Disabilità intellettiva",
+             "testo": "DISABILITA' INTELLETTIVA (DI) La disabilità intellettiva è. " * 20},
+            {"file": "psi.pdf", "sezione": "Psichiatria", "titolo": "Disturbi di personalità – Big Five",
+             "testo": "Il modello dei Big Five descrive cinque tratti. " * 30 + " DISTURBI DI PERSONALITÀ I disturbi. " * 3}]
+    out = planner.split_at_named_headings(segs, ["Disturbi del neurosviluppo", "Disabilità intellettiva"])
+    assert [c["titolo"] for c in out] == ["Sviluppo psicomotorio – Griffiths", "Disturbi del neurosviluppo",
+                                          "Disabilità intellettiva", "Disturbi di personalità – Big Five"]
+    assert out[1]["_head"] and out[2]["_head"] and out[1]["testo"].startswith("DISTURBI DEL NEUROSVILUPPO")
+    out = planner.split_at_named_headings(segs, [], "Personalità e disturbi di personalità devono essere separati")
+    assert [c["titolo"] for c in out][-2:] == ["Disturbi di personalità – Big Five", "Disturbi di personalità"]
+    blocks = planner.merge_family_runs(out)
+    assert len([b for b in blocks if b["file"] == "psi.pdf"]) == 2       # non riunisce il nuovo capitolo al precedente
+
+
+def test_group_index_with_hints_splits_inside_merged_pieces():
+    segs = [{"file": "psi.pdf", "sezione": "Psichiatria", "titolo": f"Disturbi di personalità – parte {i}",
+             "testo": ("Teorie della personalità e Big Five. " * 300 if i == 0 else "Cluster A B C. " * 300)
+                      + (" DISTURBI DI PERSONALITÀ Classificazione. " if i == 0 else "")} for i in range(3)]
+    resp = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Personalità"}, {"inizio": 1, "titolo": "Disturbi di personalità"}]})
+    client, calls = fake_client([resp])
+    chs = planner.group_index(segs, cli=client, hints="«Personalità» e «Disturbi di personalità» separati")
+    assert [c["titolo"] for c in chs] == ["Personalità", "Disturbi di personalità"]
+    assert chs[1]["testo"].startswith("DISTURBI DI PERSONALITÀ") and "Big Five" not in chs[1]["testo"]
+    assert "SOLO al file" in calls[0]["messages"][0]["content"]
+
+
+def test_reference_heading_cuts_only_when_entry_is_missing():
+    segs = [{"file": "psi.pdf", "sezione": "Psichiatria", "titolo": "Disturbi dell’affettività – introduzione",
+             "testo": "Introduzione ai disturbi dell'umore. " * 30},
+            {"file": "psi.pdf", "sezione": "Psichiatria", "titolo": "Schizofrenia – diagnosi differenziale",
+             "testo": "La schizofrenia va distinta. " * 30 + " DISTURBI DELL'AFFETTIVITÀ Nei disturbi dell'umore. " + "x " * 20}]
+    out = planner.split_at_named_headings(segs, ["Disturbi dell’affettività", "Psicosi"])
+    assert len(out) == 2                    # la voce c'è già come titolo di sezione: nessun taglio
+
+
+def test_named_headings_need_exact_title_and_cut_inside_own_family():
+    segs = [{"file": "psi.pdf", "sezione": "Psichiatria", "titolo": "Psicosi – sintomi",
+             "testo": "La psicosi. " * 30 + " DISTURBI DEL FLUSSO DEL PENSIERO Il pensiero. " + "y " * 30
+                      + " DEPRESSIONE E SUICIDIO Il rischio. " + "z " * 30},
+            {"file": "psi.pdf", "sezione": "Psichiatria", "titolo": "Disturbi di personalità – Big Five",
+             "testo": "PERSONALITÀ e DISTURBI ASSOCIATI. Big Five. " * 30 + " DISTURBI DI PERSONALITÀ I disturbi. " + "w " * 30},
+            {"file": "psi.pdf", "sezione": "Psichiatria", "titolo": "Disturbi di personalità – cluster",
+             "testo": "Cluster A. " * 30},
+            {"file": "psi.pdf", "sezione": "Psichiatria", "titolo": "Depressione", "testo": "Depressione. " * 30}]
+    ref = ["Disturbi del neurosviluppo", "Depressione", "Personalità", "Disturbi di personalità"]
+    out = planner.split_at_named_headings(segs, ref)
+    assert [c["titolo"] for c in out] == ["Psicosi – sintomi", "Disturbi di personalità – Big Five",
+                                          "Disturbi di personalità", "Disturbi di personalità – cluster", "Depressione"]
+
+
+def test_tail_of_excluded_summary_is_excluded():
+    blocks = [{"file": "psy.pdf", "sezione": "Psicologia", "titolo": t, "testo": f"{t} " + "parola " * n}
+              for t, n in [("Personalità", 3000), ("Argomenti test", 400), ("Disturbi somatici", 400)]]
+    resp = json.dumps({"capitoli": [{"inizio": 0, "titolo": "Personalità"},
+                                    {"inizio": 1, "titolo": "Argomenti test", "escludi": True},
+                                    {"inizio": 2, "titolo": "Disturbi somatici"}]})
+    client, _ = fake_client([resp] * 3)
+    chs = planner.group_index(blocks, cli=client)
+    assert [c["incl"] for c in chs] == [True, False, False]
+
+
+# ------------------------------------------------------------------ più esami insieme
+def _two_exams(tmp_path, n1=8, n2=8, d1=date(2026, 1, 25), d2=date(2026, 1, 30)):
+    con = db.connect(tmp_path / "m.db")
+    a = db.add_exam(con, "Psichiatria", d1, "clinico")
+    b = db.add_exam(con, "Neurologia", d2, "clinico", {"pesantezza": 1.5})
+    for e, n in ((a, n1), (b, n2)):
+        for i in range(n):
+            db.add_chapter(con, e, f"C{i}", "parola " * 3000, i)
+    return con, a, b
+
+
+def test_multi_run_respects_calendar_final_days_and_order(tmp_path):
+    from tutor import multi
+    con, a, b = _two_exams(tmp_path)
+    today = date(2026, 1, 5)
+    exams = [multi.load_exam(con, e) for e in db.exams(con)]
+    assert exams[1].topics[0].new_min == pytest.approx(1.5 * exams[0].topics[0].new_min)
+    r = multi.run(exams, today, 300, 0.45)
+    assert r["coperti"] == {a: 8, b: 8} and 0.5 < r["ricordo"][a] <= 1
+    for e in exams:
+        ds = [r["date"][t.id] for t in e.topics]
+        assert ds == sorted(ds) and max(ds) < e.day
+        assert all(d.weekday() != 6 for d in ds)
+    for row in r["giorni"]:
+        if row["giorno"] in (date(2026, 1, 25), date(2026, 1, 30)):
+            assert sum(row["minuti"].values()) == 0
+        if row["giorno"] in (date(2026, 1, 23), date(2026, 1, 24)):
+            assert row["minuti"][b] == 0
+    # quota 0: il secondo esame non comincia finché il primo ha capitoli nuovi
+    r0 = multi.run(exams, today, 300, 0.0)
+    assert min(r0["date"][t.id] for t in exams[1].topics) >= max(r0["date"][t.id] for t in exams[0].topics)
+    total = sum(sum(x["minuti"].values()) for x in r["giorni"])
+    assert total <= sum(x["capacità"] for x in r["giorni"]) * 1.05
+
+
+def test_multi_compare_starts_heavy_second_exam_before_first(tmp_path):
+    from tutor import multi
+    con, a, b = _two_exams(tmp_path, 10, 14)
+    today = date(2026, 1, 5)
+    exams = [multi.load_exam(con, e) for e in db.exams(con)]
+    res = multi.compare(exams, today, 300)
+    best = [r for r in res if r["consigliata"]]
+    assert len(best) == 1
+    assert min(best[0]["piano"]["date"][t.id] for t in exams[1].topics) < date(2026, 1, 25)
+    # l'esame vicino non viene sacrificato, neanche quando il tempo non basta per tutti
+    for mins, rs in ((300, res), (120, multi.compare(exams, today, 120))):
+        b1 = next(r for r in rs if r["consigliata"])
+        assert b1["ricordo"][a] >= max(r["ricordo"][a] for r in rs) - multi.PROTECT
+    need = multi.minutes_needed(exams, today)
+    assert need and any(all(multi.run(exams, today, need, s)["coperti"][e.id] == len(e.topics) for e in exams) for s in multi.SHARES)
+
+
+def test_multi_save_survives_adapt_and_can_be_left(tmp_path):
+    from tutor import adapt, multi
+    con, a, b = _two_exams(tmp_path)
+    today = date(2026, 1, 5)
+    multi.save(con, db.exams(con), today, 300, 0.45)
+    plan = lambda e: [c["planned_date"] for c in db.chapters(con, e)]  # noqa: E731
+    before = plan(a), plan(b)
+    assert all(before[0] + before[1])
+    adapt.adapt(con, a, today)                                  # l'adattamento di un esame non rompe il piano comune
+    assert (plan(a), plan(b)) == before
+    adapt.adapt(con, a, date(2026, 1, 9))                       # giorni saltati: si spostano entrambi
+    assert min(plan(a)) >= "2026-01-09" and min(plan(b)) >= "2026-01-09"
+    adapt.adapt(con, b, date(2026, 1, 26))                      # passato il primo esame resta un piano normale
+    assert min(plan(b)) >= "2026-01-26"
+    db.clear_plan(con, b)
+    assert not db.exam(con, b)["options"].get("combinato") and multi.combined(con, today) == []
+    multi.leave(con)
+    assert not db.exam(con, a)["options"].get("combinato")
+
+
+def test_multi_long_topics_are_not_starved_with_little_time(tmp_path):
+    from tutor import multi
+    con, a, b = _two_exams(tmp_path, 3, 3)
+    exams = [multi.load_exam(con, e) for e in db.exams(con)]   # 78 e 117 minuti a capitolo
+    r = multi.run(exams, date(2026, 1, 5), 60, 0.45)
+    assert r["coperti"][a] == 3 and r["coperti"][b] >= 2
+
+
+def test_simulator_hover_rows_single_and_compare():
+    from tutor import simulate
+    t = date(2026, 1, 5)
+    row = lambda d, n, r: {"giorno": d, "ripassi": r, "nuovi": n, "dimenticati": 0.5, "minuti": 45.0,  # noqa: E731
+                           "p_nuove": 4.5, "p_ripasso": 3.0,
+                           "memorizzati": 1.8, "studiati": 2.0}
+    a = {"label": "#1: 2 nuovi/g", "rows": [row(t, 2, 0), row(date(2026, 1, 6), 1, 1.5)]}
+    b = {"label": "#2: 3 nuovi/g", "rows": [row(t, 3, 0)]}
+    titles, out = simulate.hover_rows([a], t)
+    last = {titles.get(k, k): v for k, v in out["review"][1].items()}
+    assert last["Giorno"] == "mar 06/01/2026 (domani)" and last["Review"] == "2,5" and last["Tempo"] == "45 min"
+    assert last["Memorizzati"] == "1,8 su 2,0 studiati (90%)" and last["Tempo totale finora"] == "1 h 30 min"
+    assert last["Pagine"] == "7,5 pagine (4,5 nuove, 3 di ripasso)" and last["Pagine totali finora"] == "15"
+    titles, out = simulate.hover_rows([a, b], t)
+    assert titles["v0"] == "#1" and titles["v1"] == "#2"
+    assert out["minuti"][0]["v1"] == "45 min · totale 45 min" and out["minuti"][1]["v1"] == "—"   # simulazione più corta
+
+
+# ------------------------------------------------------------------ simulazione d'esame orale
+def _tr(text):
+    from tutor.transcribe import Transcript, Word
+    ws = text.split()
+    return Transcript(text, [Word(w, 5 + i * 0.4, 5.3 + i * 0.4) for i, w in enumerate(ws)], 5 + len(ws) * 0.4)
+
+
+def _answers(n, score=7):
+    return [{"n": i, "punteggio": score, "commento": "ok", "mancava": [], "errori": [], "risposta_modello": "Così."}
+            for i in range(1, n + 1)]
+
+
+def test_oral_draw_prefers_weak_and_important():
+    import random
+    from tutor import oral
+    chs = [{"id": 1, "priority": "alta", "last_score": 30}, {"id": 2, "priority": "bassa", "last_score": 100},
+           {"id": 3, "priority": "media", "last_score": None}]
+    rnd = random.Random(1)
+    first = [oral.draw(chs, 1, rnd=rnd)[0]["id"] for _ in range(300)]
+    assert first.count(1) > first.count(3) > first.count(2) > 0
+    assert sorted(c["id"] for c in oral.draw(chs, 5, rnd=rnd)) == [1, 2, 3]            # mai ripetuti
+    assert oral.draw_weight(chs[0], 0.5) > oral.draw_weight(chs[0], 0.9) > oral.draw_weight(chs[0], 0.9, recent=True)
+
+
+def test_oral_flow_phases_and_single_grade():
+    from tutor import oral
+    chs = [{"id": 1, "title": "Ictus"}, {"id": 2, "title": "Epilessia"}]
+    st = oral.new_state(chs, 2)
+    assert oral.phase(st) == ("rispondi", 0, 0)
+    st["argomenti"][0]["turni"][0]["risposta"] = oral.answer_of(_tr("l ictus è un deficit focale"), "a.wav")
+    assert oral.phase(st) == ("domande", 0, 0)
+    cli, calls = fake_client([json.dumps({"domande": ["Perché?"]}), json.dumps({"domande": ["Perché?", "E poi?", "Altro?"]})])
+    qs = oral.follow_ups("Ictus", "testo sbobina", st["argomenti"][0]["turni"], 2, "clinico", "Neurologia", RUBRIC, cli=cli)
+    assert qs == ["Perché?", "E poi?"] and len(calls) == 2 and "deficit focale" in calls[0]["messages"][1]["content"]
+    a = st["argomenti"][0]
+    a["turni"] += [{"domanda": qs[0], "risposta": oral.answer_of(_tr("perché il flusso si ferma"), "b.wav")},
+                   {"domanda": qs[1], "risposta": {"saltata": True}}]
+    a["chieste"] = True
+    assert oral.phase(st) == ("rispondi", 1, 0)
+    b = st["argomenti"][1]                                       # scena muta sul secondo argomento
+    b["turni"][0]["risposta"] = {"saltata": True}
+    b["chieste"] = True
+    assert oral.phase(st)[0] == "valuta"
+    assert max(p.duration for p in fluency.find_pauses(oral.merged(a["turni"]), 0.01)) < 1   # l'attesa tra domande non è pausa
+    good = dict(json.loads(eval_json(8)), risposte=_answers(3))
+    cli, calls = fake_client([json.dumps(dict(good, risposte=_answers(2))), json.dumps(good)])
+    assert oral.evaluate_all(st, {1: "t1", 2: "t2"}, "clinico", "Neurologia", RUBRIC, cli=cli) == []
+    assert len(calls) == 2 and oral.NO_ANSWER in calls[0]["messages"][1]["content"]          # muto: nessuna chiamata
+    assert "SIMULAZIONE D'ESAME" in calls[0]["messages"][0]["content"]
+    assert oral.phase(st)[0] == "fine" and a["ev"]["domande_del_professore"] == [] and b["ev"]["esito"]["voto"] == 0
+    assert [r["punteggio"] for r in a["ev"]["risposte"]] == [7, 7, 0]                        # saltata = 0
+    g = oral.final_grade(st, RUBRIC["voto"])
+    assert g["voto"] == 12 and not g["superato"] and not g["lode"]
+    a["ev"]["esito"].update(voto=30, errori_gravi=1)
+    b["ev"]["esito"].update(voto=30)
+    assert oral.final_grade(st, RUBRIC["voto"])["voto"] == 24
+
+
+def test_oral_failed_evaluation_keeps_finished_topics():
+    from tutor import oral
+    st = oral.new_state([{"id": 1, "title": "A"}, {"id": 2, "title": "B"}], 0)
+    st["argomenti"][0]["turni"][0]["risposta"] = {"saltata": True}
+    st["argomenti"][1]["turni"][0]["risposta"] = oral.answer_of(_tr("una risposta"), "b.wav")
+
+    def boom(**kw):
+        raise RuntimeError("rete")
+    cli = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=boom)))
+    assert len(oral.evaluate_all(st, {1: "a", 2: "b"}, "clinico", "X", RUBRIC, cli=cli)) == 1
+    assert st["argomenti"][0]["ev"] and st["argomenti"][1]["ev"] is None and oral.phase(st)[0] == "valuta"
+
+
+def test_professor_answer_and_storage(tmp_path):
+    from tutor import oral
+    cli, calls = fake_client([json.dumps({"risposte": [dict(_answers(1)[0], punteggio="12", errori=[{"detto": "x", "gravita": "boh"}])]})])
+    a = oral.evaluate_answer("Perché?", "risposta", "Ictus", "sbobina", "Neurologia", cli=cli)
+    assert a["punteggio"] == 10 and a["errori"][0]["gravita"] == "lieve"
+    con = db.connect(tmp_path / "o.db")
+    e = db.add_exam(con, "N", date(2026, 2, 1), "clinico")
+    oid = db.add_oral(con, e, oral.new_state([{"id": 1, "title": "Ictus"}], 1))
+    db.update_oral(con, oid, status="finita", voto=27)
+    o = db.orals(con, e)[0]
+    assert o["voto"] == 27 and o["state"]["argomenti"][0]["titolo"] == "Ictus"
+    c = db.add_chapter(con, e, "Ictus", "t")
+    sid = db.add_session(con, c, "a", {}, "", {}, {"domande_del_professore": ["Perché?"]})
+    db.update_session_evaluation(con, sid, {"risposte_domande": {"0": a}})
+    assert json.loads(db.sessions(con, c)[0]["evaluation_json"])["risposte_domande"]["0"]["punteggio"] == 10
+    db.clear_plan(con, e, reset_progress=True)
+    assert db.orals(con, e) == []
+
+
+def test_oral_subjects_and_per_subject_follow_ups():
+    from tutor import oral
+    chs = [{"id": 1, "title": "Neurologia · Ictus"}, {"id": 2, "title": "Neurochirurgia · Idrocefalo"},
+           {"id": 3, "title": "Neurologia · Cefalee"}, {"id": 4, "title": "Senza materia"}]
+    assert {k: [c["id"] for c in v] for k, v in oral.by_subject(chs).items()} == {"Neurologia": [1, 3], "Neurochirurgia": [2], "": [4]}
+    assert [oral.default_counts(["x"] * n) for n in (1, 2, 3, 4)] == [[3], [2, 1], [1, 1, 1], [1, 1, 1, 1]]
+    st = oral.new_state(chs[:2], {"Neurologia": 3, "Neurochirurgia": 0})
+    a, b = st["argomenti"]
+    assert (oral.follow_count(st, a), a["chieste"], oral.follow_count(st, b), b["chieste"]) == (3, False, 0, True)
+    assert oral.follow_count({"approfondimenti": 2}, {}) == 2                      # simulazione iniziata con la v26
+    a["ev"], b["ev"] = {"esito": {"voto": 28}}, {"esito": {"voto": 20}}
+    assert oral.subject_grades(st) == [("Neurologia", 28), ("Neurochirurgia", 20)]
+    assert oral.subject_grades({"argomenti": [a]}) == []
+
+
+def test_page_load_in_forecast_and_simulations():
+    from tutor import multi, simulate
+    t0 = date(2026, 1, 5)
+    ch = lambda i, **kw: {"id": i, "text": "x " * 960, "suspended": 0, "due": None, "planned_date": None, "pages": None, **kw}  # noqa: E731
+    chs = [ch(1, planned_date="2026-01-05", pages=12.0), ch(2, due="2026-01-02", pages=3.5), ch(3, planned_date="2026-01-06")]
+    fc = planner.forecast(chs, t0, date(2026, 1, 20))
+    assert (fc[0]["p_nuove"], fc[0]["p_ripasso"], fc[0]["pagine"]) == (12, 3.5, 15.5)
+    assert fc[1]["pagine"] == 2                                                   # pagine ignote: stimate dalle parole
+    assert planner.fmt_page_load(12, 3.5) == "16 pagine (12 nuove, 3,5 di ripasso)" and planner.fmt_page_load(1, 0).startswith("1 pagina (")
+    opts = {"livelli_settimana": {str(i): "normale" for i in range(7)}}
+    rows = simulate.run([simulate.SimCard(i, None, None, 20, 8, 5) for i in range(4)], t0, 10, opts, 2, 20, 0.9, 180, runs=2)
+    assert abs(sum(r["p_nuove"] for r in rows) - 20) < 1e-6 and sum(r["p_ripasso"] for r in rows) > 0
+    assert simulate.summary(rows, 4)["pagine_totali"] > 20
+    e = multi.estimated_exam("N", date(2026, 1, 25), 5, 50, 1.5, opts)
+    days = multi.run([e], t0, 240, 0.0)["giorni"]
+    assert abs(sum(d["p_nuove"][-1] for d in days) - 50) < 1e-6 and sum(d["p_ripasso"][-1] for d in days) > 0
+
+
+# ------------------------------------------------------------------ errori, domande vere, scheda finale
+def _exam_with(con, *titles):
+    e = db.add_exam(con, "Neuro", date(2026, 1, 20), "clinico")
+    return e, [db.add_chapter(con, e, t, f"testo di {t}", i) for i, t in enumerate(titles)]
+
+
+def test_mistakes_collected_once_merged_and_learned(tmp_path):
+    from tutor import mistakes, oral
+    con, t0 = db.connect(tmp_path / "m.db"), date(2026, 1, 5)
+    e, (c1, c2) = _exam_with(con, "Neurologia · Ictus", "Neurologia · Cefalee")
+    ev = {"errori": [{"detto": "trombolisi entro 12 ore", "corretto_secondo_sbobina": "entro 4,5 ore", "gravita": "grave"}],
+          "concetti_mancanti": ["finestra terapeutica", "NIHSS"]}
+    sid = db.add_session(con, c1, "a", {}, "", {}, ev)
+    assert mistakes.collect(con, e) == 3 and mistakes.collect(con, e) == 0
+    out = {"voci": [{"n": 1, "stessa_di": None, "domanda": "Entro quando la trombolisi?", "risposta": "4,5 ore"},
+                    {"n": 2, "stessa_di": "N1"}, {"n": 3, "stessa_di": "E999", "domanda": "Che cos'è la NIHSS?", "risposta": "Scala"}]}
+    cli, calls = fake_client([json.dumps({"voci": out["voci"][:1]}), json.dumps(out)])
+    assert mistakes.prepare(con, e, t0, cli=cli) == [] and len(calls) == 2
+    q = mistakes.queue(con, e, t0)
+    assert [m["question"] for m in q] == ["Entro quando la trombolisi?", "Che cos'è la NIHSS?"]      # grave per primo
+    assert q[0]["wrong"] == 1                                      # doppione nella stessa ripetizione: non è ricorrente
+    mistakes.answer(con, q[0], False, t0)
+    q2 = mistakes.queue(con, e, t0)
+    assert q2[-1]["id"] == q[0]["id"] and q2[-1]["wrong"] == 2     # non saputa: subito in fondo
+    mistakes.answer(con, q2[-1], True, t0, date(2026, 1, 20))
+    assert [m["id"] for m in mistakes.queue(con, e, t0)] == [q[1]["id"]]
+    again = next(m for m in mistakes.queue(con, e, date(2026, 1, 8)) if m["id"] == q[0]["id"])
+    mistakes.answer(con, again, True, date(2026, 1, 8))
+    assert [m["id"] for m in mistakes.listing(con, e, "imparata")] == [q[0]["id"]]
+    # rifatto in una simulazione: torna attivo e ricorrente
+    st = oral.new_state([db.chapter(con, c1)], 0)
+    st["argomenti"][0]["ev"] = {"errori": ev["errori"], "concetti_mancanti": []}
+    db.update_oral(con, db.add_oral(con, e, st), status="finita")
+    assert mistakes.collect(con, e) == 1
+    cli, _ = fake_client([json.dumps({"voci": [{"n": 1, "stessa_di": f"E{q[0]['id']}"}]})])
+    mistakes.prepare(con, e, t0, cli=cli)
+    top = mistakes.of_chapter(con, c1)[0]
+    assert top["id"] == q[0]["id"] and top["status"] == "attivo" and top["wrong"] == 3
+    # la vigilia dell'esame la conferma non va oltre l'esame
+    mistakes.answer(con, top, True, date(2026, 1, 18), date(2026, 1, 20))
+    assert mistakes.of_chapter(con, c1)[0]["due"] == "2026-01-19" or mistakes.of_chapter(con, c1)[1]["due"] == "2026-01-19"
+    db.update_session_evaluation(con, sid, dict(ev, risposte_domande={"0": {"errori": [], "mancava": ["ASPECTS"], "volta": 1}}))
+    assert mistakes.collect(con, e) == 1
+    assert mistakes.prepare(con, e, t0, use_ai=False) == [] and mistakes.listing(con, e, "nuovo") == []
+    db.clear_plan(con, e, reset_progress=True)
+    assert mistakes.collect(con, e) == 0 and mistakes.listing(con, e, "attivo", "imparata") == []
+
+
+def test_mistakes_failure_keeps_items_and_anki_export(tmp_path):
+    from tutor import mistakes
+    con = db.connect(tmp_path / "m.db")
+    e, (c1,) = _exam_with(con, "Neurologia · Ictus")
+    db.add_session(con, c1, "a", {}, "", {}, {"concetti_mancanti": ["A < B"]})
+    mistakes.collect(con, e)
+    cli, _ = fake_client(["{}"])
+    assert len(mistakes.prepare(con, e, date(2026, 1, 5), cli=cli)) == 1 and len(mistakes.listing(con, e, "nuovo")) == 1
+    txt = mistakes.anki_text([{"question": "A < B?\tsì", "answer": "uno\ndue", "title": "Neurologia · Ictus cerebrale"}], "neuro")
+    lines = txt.splitlines()
+    assert lines[2] == "#deck:Tutor AI::neuro" and lines[4].split("\t") == [
+        "A < B? sì [Neurologia · Ictus cerebrale]", "uno due", "tutor-ai Neurologia::Ictus_cerebrale"]
+
+
+def test_asked_questions_link_count_and_raise_priority(tmp_path):
+    from tutor import asked, oral
+    con = db.connect(tmp_path / "a.db")
+    e, (c1, c2, c3) = _exam_with(con, "Ictus", "Cefalee", "Prioni")
+    db.update_chapter(con, c3, priority="bassa")
+    db.update_chapter(con, c2, priority="alta")
+    text = "ictus x3\nprioni\nmeteo"
+    cli, _ = fake_client([json.dumps({"domande": [{"domanda": "Terapia dell'ictus?", "capitolo": 1, "volte": 3},
+                                                  {"domanda": "terapia dell’ictus", "capitolo": 1}, {"domanda": "Prioni", "capitolo": "3"},
+                                                  {"domanda": "Che tempo fa?", "capitolo": 99, "volte": "boh"}]})])
+    qs = asked.parse(text, db.chapters(con, e), cli=cli)
+    assert [(q["chapter_id"], q["volte"]) for q in qs] == [(c1, 4), (c3, 1), (None, 1)]
+    assert not asked.already(con, e, text) and asked.save(con, e, text, qs) == 3 and asked.already(con, e, "Ictus x3 prioni meteo")
+    assert {c["id"]: c["priority"] for c in asked.raise_priorities(con, e)} == {c1: "alta", c3: "media"}
+    assert db.chapter(con, c2)["priority"] == "alta" and asked.raise_priorities(con, e) == []       # mai abbassare
+    assert asked.save(con, e, "altro", [qs[0]]) == 0 and asked.counts(con, e) == {c1: 8, c3: 1}
+    assert "Terapia dell'ictus?" in asked.notes(asked.listing(con, e, c1)) and asked.notes([]) == ""
+    ch = {"id": 1, "priority": "media"}
+    assert oral.draw_weight(dict(ch, chiesto=4)) > oral.draw_weight(ch)
+    assert "".join(asked.chunks("riga\n" * 3000)) == "riga\n" * 3000 and max(map(len, asked.chunks("x" * 20000))) <= asked.CHUNK + 1
+    db.delete_chapter(con, c1)
+    assert [q["chapter_id"] for q in asked.listing(con, e) if q["times"] == 8] == [None]
+
+
+def test_final_sheets_saved_and_printable(tmp_path):
+    import io
+    from docx import Document
+    from tutor import sheets
+    con = db.connect(tmp_path / "s.db")
+    e, (c1, c2) = _exam_with(con, "Ictus", "Cefalee")
+    good = {"in_una_frase": "Deficit **focale** acuto.", "scaletta": ["def"], "punti_chiave": ["a", "b", "c"], "non_confondere": "x"}
+
+    def reply(kw):
+        return json.dumps(good if "Capitolo: Ictus" in kw["messages"][1]["content"] else {"punti_chiave": []})
+    cli, _ = fake_client([reply] * 9)
+    seen = []
+    assert len(sheets.build(con, db.chapters(con, e), cli=cli, progress=lambda d, t: seen.append((d, t)))) == 1
+    have = sheets.stored(con, e)
+    assert list(have) == [c1] and not have[c1]["vecchia"] and have[c1]["non_confondere"] == [] and seen[-1] == (2, 2)
+    err = [{"question": "Entro quando?", "answer": "4,5 ore", "wrong": 2}]
+    one = (db.chapter(con, c1), have[c1], err, [{"question": "Terapia", "times": 3}])
+    doc = Document(io.BytesIO(sheets.to_docx("Neuro & co", [one, one])))
+    text = [p.text for p in doc.paragraphs]
+    assert "Deficit focale acuto." in text and "Entro quando? 4,5 ore (sbagliato 2 volte)" in text and "Terapia (×3)" in text
+    assert [r.text for r in doc.paragraphs[1].runs if r.bold] == ["focale"]
+    assert [p.paragraph_format.page_break_before for p in doc.paragraphs if p.style.name == "Heading 1"] == [False, True]
+    db.update_chapter(con, c1, text="nuovo testo")
+    assert sheets.stored(con, e)[c1]["vecchia"]
+    assert sheets.estimate(db.chapters(con, e)) is None or sheets.estimate(db.chapters(con, e)) > 0
+
+
+def test_mac_serve_starts_and_stops_with_the_app(tmp_path):
+    """tools/mac/serve.py: dice l'indirizzo quando è pronto e si ferma quando l'app chiude lo stdin."""
+    import os
+    import subprocess
+    import sys
+    import urllib.request
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, TUTOR_DATA_DIR=str(tmp_path / "data"), TUTOR_LOG=str(tmp_path / "log.txt"))
+    p = subprocess.Popen([sys.executable, str(root / "tools/mac/serve.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         env=env, cwd=tmp_path)
+    try:
+        line = p.stdout.readline().decode()
+        assert line.startswith("READY http://localhost:"), (tmp_path / "log.txt").read_text()
+        with urllib.request.urlopen(line.split()[1], timeout=10) as r:
+            assert r.status == 200
+        p.stdin.close()
+        assert p.wait(timeout=10) == 0
+    finally:
+        p.kill()
+
+
+def _update_zip(tmp_path, version, **extra):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools/mac"))
+    import pack
+    files = pack.program() | {"VERSIONE": str(version).encode(), "NOVITA.txt": "Prova".encode()} | extra
+    pack.update(files, tmp_path)
+    return files, (tmp_path / "tutor-ai-aggiornamento.zip").read_bytes()
+
+
+def test_update_replaces_program_and_keeps_data(tmp_path, monkeypatch):
+    import sqlite3
+    from tutor import config, release
+    files, data = _update_zip(tmp_path, 901)
+    assert not [n for n in files if n.startswith((".", "data", "tests")) or ".env" in n]
+    home = tmp_path / "casa"
+    (home / "programma").mkdir(parents=True)
+    (home / "programma/VERSIONE").write_text("900")
+    (home / "data").mkdir()
+    con = sqlite3.connect(home / "data/tutor.db")
+    con.execute("CREATE TABLE prova(x)")
+    con.commit()
+    with pytest.raises(release.UpdateError):
+        release.install(data)                       # la copia di sviluppo non si tocca
+    for k, v in {"SHARED": True, "HOME": home, "ROOT": home / "programma", "DATA_DIR": home / "data", "DB_PATH": home / "data/tutor.db"}.items():
+        monkeypatch.setattr(config, k, v)
+    assert release.url() == ""                      # senza indirizzo non cerca niente
+    monkeypatch.setattr(release, "_get", lambda name, timeout: (tmp_path / name).read_bytes())
+    assert release.available()["versione"] == 901
+    assert release.install(data) == 901
+    assert release.current() == 901 and (home / "programma/app.py").exists() and (home / "programma.vecchio/VERSIONE").read_text() == "900"
+    assert (home / "data/tutor.db").exists() and (home / "data/backup/tutor-versione-900.db").exists()
+    assert release.available() is None
+    with pytest.raises(release.UpdateError):
+        release.install(data)                       # stessa versione
+
+
+def test_update_rejects_damaged_or_unsafe_files(tmp_path):
+    from tutor import release
+    _, data = _update_zip(tmp_path, 901)
+    for bad in (b"ciao", data[:len(data) // 2]):
+        with pytest.raises(release.UpdateError):
+            release.check(bad)
+    _, data = _update_zip(tmp_path, 901, **{"../fuori.py": b"x = 1"})
+    with pytest.raises(release.UpdateError):
+        release.check(data)
+
+
+def test_save_key_keeps_other_settings(tmp_path, monkeypatch):
+    from tutor import config
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=vecchia\nWHISPER_MODEL=x\n")
+    config.save_key("nuova")
+    assert (tmp_path / ".env").read_text() == "WHISPER_MODEL=x\nDEEPSEEK_API_KEY=nuova\n"
+    assert (tmp_path / ".env").stat().st_mode & 0o77 == 0 and config.DEEPSEEK_API_KEY == "nuova"
+
+
+def test_windows_update_is_applied_by_the_launcher(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from tutor import config, release
+    _, data = _update_zip(tmp_path, 901)
+    home = tmp_path / "casa"
+    (home / "programma").mkdir(parents=True)
+    (home / "programma/VERSIONE").write_text("900")
+    for k, v in {"SHARED": True, "HOME": home, "ROOT": home / "programma", "DB_PATH": home / "data/tutor.db"}.items():
+        monkeypatch.setattr(config, k, v)
+    monkeypatch.setattr(release.sys, "platform", "win32")
+    assert release.install(data) == 901 and release.current() == 900        # a tutor acceso non si tocca niente
+    monkeypatch.setenv("TUTOR_HOME", str(home))
+    spec = importlib.util.spec_from_file_location("avvia", Path(__file__).resolve().parent.parent / "tools/win/avvia.py")
+    avvia = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(avvia)
+    avvia.apply_update()
+    assert release.current() == 901 and (home / "programma/tools/win/avvia.py").exists()
+    assert (home / "programma.vecchio/VERSIONE").read_text() == "900" and not (home / "programma.nuovo").exists()
+    avvia.apply_update()                            # niente da fare
+    assert release.current() == 901

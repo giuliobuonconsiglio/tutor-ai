@@ -1,0 +1,35 @@
+# Colori e caratteri del tutor. Chiaro o scuro seguono l'aspetto del Mac.
+[theme]
+font = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', sans-serif"
+headingFont = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', sans-serif"
+baseFontSize = 15
+baseRadius = "12px"
+buttonRadius = "full"
+showWidgetBorder = true
+headingFontSizes = ["2.4rem", "2.2rem", "1.25rem", "1.15rem", "1rem", "0.9rem"]
+headingFontWeights = [700, 700, 650, 650, 600, 600]
+metricValueFontSize = "1.7rem"
+metricValueFontWeight = 650
+chartCategoricalColors = ["#17849a", "#d9893b", "#9a6bb4", "#c14c8a", "#50946e", "#387dc9"]
+
+[theme.light]
+primaryColor = "#12788a"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f7f7f5"
+textColor = "#2c2c2b"
+borderColor = "#e6e5e2"
+
+[theme.light.sidebar]
+backgroundColor = "#f9f8f7"
+secondaryBackgroundColor = "#ffffff"
+
+[theme.dark]
+primaryColor = "#2a9db2"
+backgroundColor = "#191919"
+secondaryBackgroundColor = "#242423"
+textColor = "#f0efed"
+borderColor = "#383836"
+
+[theme.dark.sidebar]
+backgroundColor = "#202020"
+secondaryBackgroundColor = "#2a2a29"

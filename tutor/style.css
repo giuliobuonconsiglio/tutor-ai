@@ -1,0 +1,134 @@
+/* Aspetto del tutor: pagine come in Notion (copertina, icona, testo sobrio), riquadri in vetro come Liquid Glass.
+   light-dark() segue il tema attivo. La sfocatura vera sta solo sulle parti che galleggiano: negli elenchi lunghi
+   basta il fondo traslucido, così lo scorrimento resta fluido. */
+
+:root {
+    --vetro: light-dark(rgb(255 255 255 / 0.58), rgb(255 255 255 / 0.065));
+    --vetro-pieno: light-dark(rgb(255 255 255 / 0.78), rgb(44 45 46 / 0.78));
+    --bordo: light-dark(rgb(30 50 60 / 0.13), rgb(255 255 255 / 0.13));
+    --riflesso: light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.2));
+    --ombra: light-dark(rgb(25 50 65 / 0.09), rgb(0 0 0 / 0.4));
+    --passaggio: light-dark(rgb(30 45 50 / 0.07), rgb(255 255 255 / 0.09));
+    --tenue: light-dark(#73706b, #a09d98);
+    --rilievo: inset 0 1px 0 var(--riflesso), inset 0 0 0 0.5px light-dark(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.04)),
+        0 6px 22px -8px var(--ombra), 0 1px 2px var(--ombra);
+    --sfoca: blur(26px) saturate(1.7);
+}
+
+/* sfondo: il vetro ha bisogno di qualcosa dietro */
+[data-testid="stApp"] {
+    background:
+        radial-gradient(52rem 34rem at 96% -8%, light-dark(rgb(118 205 205 / 0.34), rgb(23 110 128 / 0.34)), transparent 70%),
+        radial-gradient(44rem 34rem at -6% 34%, light-dark(rgb(142 186 236 / 0.32), rgb(38 74 128 / 0.32)), transparent 70%),
+        radial-gradient(48rem 34rem at 78% 108%, light-dark(rgb(248 206 164 / 0.34), rgb(112 66 34 / 0.24)), transparent 70%),
+        light-dark(#fcfcfb, #171818);
+}
+[data-testid="stMain"], [data-testid="stSidebar"] { background: transparent; }
+
+/* pagina */
+[data-testid="stMainBlockContainer"] { max-width: 1020px; padding: 1.6rem 2.4rem 5rem; }
+[data-testid="stHeader"] { background: transparent; height: 1.6rem; min-height: 0; }
+[data-testid="stAppDeployButton"], [data-testid="stHeaderActionElements"] { display: none; }
+[data-testid="stMain"] h2 { padding: 0; letter-spacing: -0.022em; line-height: 1.15; }
+[data-testid="stMain"] h3 { padding: 0.9rem 0 0.1rem; letter-spacing: -0.01em; }
+
+/* testata: copertina e icona come in Notion */
+.st-key-testata { gap: 0.35rem; margin-bottom: 0.7rem; }
+.st-key-testata [data-testid="stMarkdownContainer"], .st-key-testata [data-testid="stCaptionContainer"] { margin-bottom: 0; }
+.st-key-testata [data-testid="stElementContainer"], .st-key-testata [data-testid="stHeading"] { height: auto; }
+.st-key-testata p { margin: 0; }
+.st-key-testata::before { content: ""; display: block; flex: none; width: 100%; height: 104px; border-radius: 20px; box-shadow: var(--rilievo);
+    background:
+        linear-gradient(light-dark(transparent, rgb(0 0 0 / 0.3)) 0 0),
+        radial-gradient(22rem 11rem at 14% 0%, rgb(255 255 255 / 0.42), transparent 70%),
+        radial-gradient(26rem 13rem at 86% 110%, rgb(248 196 146 / 0.75), transparent 72%),
+        linear-gradient(105deg, #2ba79c, #1c86a0 45%, #3a6fb0); }
+.st-key-testata > [data-testid="stElementContainer"]:first-of-type { width: 62px !important; height: 62px; margin: -36px 0 0.35rem 1.3rem; border-radius: 18px;
+    display: grid; place-items: center; background: var(--vetro-pieno); border: 1px solid var(--bordo); box-shadow: var(--rilievo);
+    -webkit-backdrop-filter: var(--sfoca); backdrop-filter: var(--sfoca); }
+.st-key-testata > [data-testid="stElementContainer"]:first-of-type [data-testid="stMarkdownContainer"] p { font-size: 2rem; line-height: 1; margin: 0; }
+.st-key-testata > [data-testid="stElementContainer"]:first-of-type [data-testid="stMarkdownContainer"] span { font-size: 2rem !important; color: light-dark(#12788a, #6cc6d6); }
+
+/* menu: una lastra di vetro staccata dai bordi */
+[data-testid="stSidebar"], [data-testid="stSidebar"] > * { border: 0; }
+[data-testid="stSidebar"] > div:first-child { margin: 10px 0 10px 10px; width: calc(100% - 10px); height: calc(100% - 20px); padding: 0; border-radius: 20px; background: var(--vetro);
+    border: 1px solid var(--bordo); box-shadow: var(--rilievo); -webkit-backdrop-filter: var(--sfoca); backdrop-filter: var(--sfoca); }
+[data-testid="stSidebarHeader"] { height: 2rem; padding: 0.6rem 0.8rem 0; margin-bottom: 0; }
+[data-testid="stSidebarUserContent"] { padding: 0 0.7rem 0.8rem; margin-top: -0.4rem; }
+[data-testid="stSidebarUserContent"] [data-testid="stCaptionContainer"] { margin-bottom: 0; }
+[data-testid="stSidebarUserContent"] [data-testid="stCaptionContainer"] p { margin: 0; font-size: 0.8rem; line-height: 1.4; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"] [data-testid="stCaptionContainer"] { padding: 0 0.6rem; }
+[data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] { gap: 0.5rem; }
+[data-testid="stSidebar"] hr { margin: 0.4rem 0; }
+.st-key-nav { gap: 1px !important; }
+.st-key-nav [data-testid="stCaptionContainer"] { padding: 0.6rem 0 0.1rem 0.6rem; }
+.st-key-nav [data-testid="stCaptionContainer"] p { font-size: 0.76rem; font-weight: 600; }
+.st-key-nav button, .st-key-nav button[kind="primary"] { justify-content: flex-start; min-height: 0; height: 28px; padding: 0 0.6rem; border: 1px solid transparent;
+    border-radius: 9px; background: transparent; box-shadow: none; color: inherit; font-weight: 450; }
+.st-key-nav button > div { justify-content: flex-start; width: 100%; }
+.st-key-nav button [data-testid="stIconMaterial"] { color: var(--tenue); }
+.st-key-nav button:hover, .st-key-nav button[kind="primary"]:hover { background: var(--passaggio); border-color: transparent; color: inherit; }
+.st-key-nav button[kind="primary"] { background: var(--vetro-pieno); border-color: var(--bordo); font-weight: 600;
+    box-shadow: inset 0 1px 0 var(--riflesso), 0 1px 4px var(--ombra); }
+.st-key-nav button[kind="primary"] [data-testid="stIconMaterial"] { color: light-dark(#12788a, #6cc6d6); }
+
+/* pulsanti: capsule di vetro; il principale è vetro colorato */
+[data-testid="stMain"] button[kind="secondary"], [data-testid="stMain"] button[kind="secondaryFormSubmit"], [data-testid="stDialog"] button[kind="secondary"] {
+    background: var(--vetro-pieno); border-color: var(--bordo); box-shadow: inset 0 1px 0 var(--riflesso), 0 1px 3px var(--ombra); }
+[data-testid="stMain"] button[kind="secondary"]:hover:enabled { background: light-dark(#ffffff, rgb(255 255 255 / 0.16)); color: inherit; }
+[data-testid="stMain"] button[kind="primary"]:enabled, [data-testid="stMain"] button[kind="primaryFormSubmit"]:enabled { color: #ffffff; border: 1px solid rgb(6 70 84 / 0.5);
+    background: linear-gradient(180deg, #1a8799, #0f6a7b); font-weight: 600;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 5px 16px -5px rgb(15 106 123 / 0.6); }
+[data-testid="stMain"] button[kind="primary"]:hover:enabled, [data-testid="stMain"] button[kind="primaryFormSubmit"]:hover:enabled {
+    background: linear-gradient(180deg, #1c8fa2, #117284); }
+
+/* riquadri */
+[data-testid="stMetric"], .st-key-hero, .st-key-registra, [data-testid="stForm"], [data-testid="stExpander"] details, [class*="st-key-riga"], [class*="st-key-vetro"] {
+    background: var(--vetro); border: 1px solid var(--bordo); border-radius: 16px; box-shadow: var(--rilievo); }
+[data-testid="stMetric"] { padding: 0.8rem 1.1rem 0.85rem; }
+[data-testid="stExpander"] details { box-shadow: inset 0 1px 0 var(--riflesso); border-radius: 14px; }
+[data-testid="stExpander"] summary { background: transparent; }
+[data-testid="stExpander"] summary:hover { background: var(--passaggio); border-radius: 13px; }
+.st-key-hero, .st-key-registra { border-radius: 22px; padding: 1.25rem 1.5rem; -webkit-backdrop-filter: var(--sfoca); backdrop-filter: var(--sfoca); }
+.st-key-hero h3, .st-key-registra h3 { padding-top: 0; }
+[class*="st-key-riga"] { padding: 0.6rem 1.1rem; }
+[class*="st-key-riga"]:hover { background: var(--vetro-pieno); }
+
+/* i grafici hanno un fondo pieno: diventano schede */
+[data-testid="stVegaLiteChart"] { overflow: hidden; border-radius: 16px; border: 1px solid var(--bordo); background: light-dark(#ffffff, #191919);
+    box-shadow: var(--rilievo); }
+
+/* avvisi: come i riquadri di Notion */
+[data-testid="stAlertContainer"] { border-radius: 12px; }
+
+/* campi */
+[data-testid="stMain"] :is([data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="base-input"]),
+[data-testid="stSelectbox"] [data-baseweb="select"] > div, [data-testid="stMultiSelect"] [data-baseweb="select"] > div { background-color: var(--vetro-pieno); }
+[data-baseweb="base-input"] { background: transparent !important; }
+
+/* finestre e menu a comparsa */
+[data-testid="stDialog"] [role="dialog"], [data-baseweb="popover"] > div { border-radius: 18px; }
+
+/* sbobina: come una pagina, righe non troppo lunghe */
+.st-key-sbobina { background: light-dark(rgb(255 255 255 / 0.75), rgb(25 25 25 / 0.6)); border-radius: 14px; }
+.st-key-sbobina [data-testid="stMarkdownContainer"] { max-width: 44rem; margin: 0 auto; line-height: 1.7; }
+
+/* i quattro tasti di Anki, dal rosso al blu */
+[class*="st-key-voti"] button { min-height: 4rem; border-radius: 16px; }
+[class*="st-key-voti"] [data-testid="stColumn"]:nth-child(1) button[kind="secondary"] { color: light-dark(#b83f37, #ef8a83); }
+[class*="st-key-voti"] [data-testid="stColumn"]:nth-child(2) button[kind="secondary"] { color: light-dark(#a85c17, #e8a463); }
+[class*="st-key-voti"] [data-testid="stColumn"]:nth-child(3) button[kind="secondary"] { color: light-dark(#357552, #82c4a0); }
+[class*="st-key-voti"] [data-testid="stColumn"]:nth-child(4) button[kind="secondary"] { color: light-dark(#2a68ad, #86b6ea); }
+
+/* solo dentro l'app per Mac: posto per i tre pulsanti della finestra, che stanno sopra il vetro */
+html.mac [data-testid="stSidebarHeader"] { margin-top: 24px; }
+html.mac [data-testid="stHeader"] { top: 26px; }
+html.mac [data-testid="stMainBlockContainer"] { padding-top: 2.6rem; }
+
+@media (prefers-reduced-transparency: reduce) {
+    :root { --vetro: light-dark(#ffffff, #242424); --vetro-pieno: light-dark(#ffffff, #2c2c2c); --sfoca: none; }
+    [data-testid="stApp"] { background: light-dark(#f9f8f7, #191919); }
+}
+
+/* un modulo dentro un riquadro non ha bisogno di un secondo riquadro */
+[class*="st-key-vetro"] [data-testid="stForm"] { background: transparent; border: 0; box-shadow: none; padding: 0; }

@@ -1,0 +1,13 @@
+streamlit>=1.50
+openai>=1.50
+python-dotenv>=1.0
+pandas>=2.0
+pypdf>=4.0
+fsrs>=6.0
+python-docx>=1.1
+imageio-ffmpeg>=0.6; sys_platform == "darwin"    # ffmpeg per i Mac che non ce l'hanno
+# Whisper: su Mac Apple Silicon usa mlx-whisper (default); altrove faster-whisper
+mlx-whisper>=0.4; sys_platform == "darwin" and platform_machine == "arm64"
+msvc-runtime>=14.40; sys_platform == "win32"    # librerie Visual C++, che su Windows possono mancare
+av<18; sys_platform != "darwin" or platform_machine != "arm64"     # con av 19 faster-whisper 1.2 non legge l'audio
+faster-whisper>=1.1; sys_platform != "darwin" or platform_machine != "arm64"

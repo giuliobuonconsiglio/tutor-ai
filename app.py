@@ -1,0 +1,2611 @@
+"""Tutor AI per le ripetizioni orali delle sbobine.  Avvio:  streamlit run app.py"""
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from datetime import date, datetime, timedelta
+
+import pandas as pd
+import streamlit as st
+
+
+@st.cache_resource
+def loaded_code() -> dict:
+    return {}
+
+
+def refresh_code():
+    """Dopo un aggiornamento Streamlit rilegge app.py ma può tenere in memoria i vecchi moduli di tutor/: se i file sono
+    cambiati li scarica, così vengono riletti senza riavviare l'app. Va chiamata prima di importarli."""
+    now = {f.name: (f.stat().st_mtime_ns, f.stat().st_size) for f in (Path(__file__).parent / "tutor").glob("*.py")}
+    if loaded_code().get("files") != now:
+        for name in [m for m in sys.modules if m == "tutor" or m.startswith("tutor.")]:
+            del sys.modules[name]
+        st.cache_resource.clear()            # anche la connessione: riaprendola si aggiorna il database
+        loaded_code()["files"] = now
+
+
+refresh_code()
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release
+from tutor.transcribe import transcribe, model_ready, download_model, model_name
+
+st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
+st.html(Path(__file__).parent / "tutor/style.css")
+WEEKDAYS = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"]
+
+
+@st.cache_resource
+def get_con():
+    return db.connect()
+
+
+con = get_con()
+RUBRIC = evaluate.load_rubric()
+PROFILES = {k: v["nome"] for k, v in RUBRIC["profili"].items()}
+
+
+def today() -> date:
+    return date.today()
+
+
+def fmt_date(d: str | None, empty="—") -> str:
+    if not d:
+        return empty
+    dd = date.fromisoformat(d)
+    delta = (dd - today()).days
+    rel = {0: "oggi", 1: "domani", -1: "ieri"}.get(delta, f"tra {delta} g" if delta > 0 else f"{-delta} g fa")
+    return f"{dd.strftime('%d/%m')} ({rel})"
+
+
+def head(title: str, sub: str = ""):
+    """Testata della pagina: copertina, icona della voce di menu, titolo."""
+    icons = {n: i for group in MENU.values() for n, i in group.items()}
+    with st.container(key="testata"):
+        st.markdown(f":material/{icons[st.session_state['page']]}:")
+        st.header(title)
+        if sub:
+            st.caption(sub)
+
+
+def goto(page: str, **state):
+    st.session_state.update(state)
+    st.session_state["goto"] = page
+    st.rerun()
+
+
+def has_key() -> bool:
+    return bool(config.DEEPSEEK_API_KEY)
+
+
+# ======================================================================== risultati
+def show_result(ev: dict, metrics: dict, annotated: str):
+    es = ev.get("esito", {})
+    crit = evaluate.profile(RUBRIC, ev.get("profilo", "clinico"))["criteri"]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Voto d'esame", evaluate.voto_str(es) if es else "—", es.get("giudizio", ""), delta_color="off")
+    c2.metric("Punteggio griglia", f"{ev['totale']:.0f}/100")
+    c3.metric("Fluenza (Whisper)", f"{metrics['fluency_score']:.0f}/100")
+    if ev.get("modello_usato"):
+        st.caption(f"Valutato da: `{ev['modello_usato']}`")
+    if es.get("errori_gravi"):
+        st.error(f"{es['errori_gravi']} errore/i grave/i: all'orale reale il voto non potrebbe superare "
+                 f"{RUBRIC['voto'].get('tetto_con_errore_grave', 24)}/30.")
+    if ev.get("giudizio_del_commissario"):
+        st.info(f"**Il commissario:** {ev['giudizio_del_commissario']}")
+
+    names = {c["id"]: (c["nome"], c["peso"]) for c in crit}
+    st.dataframe(pd.DataFrame([{
+        "Criterio": names.get(s["criterio_id"], (s["criterio_id"], 0))[0],
+        "Peso": names.get(s["criterio_id"], ("", 0))[1],
+        "Voto": s["punteggio"], "Motivazione": s["motivazione"]} for s in ev["punteggi"]]),
+        hide_index=True, width="stretch",
+        column_config={"Voto": st.column_config.ProgressColumn(min_value=0, max_value=10, format="%d/10")})
+
+    a, b = st.columns(2, border=True)
+    with a:
+        if ev.get("domande_del_professore"):
+            st.markdown("**Il professore ora ti chiederebbe**")
+            st.markdown("\n".join(f"{i}. {q}" for i, q in enumerate(ev["domande_del_professore"], 1)))
+        if ev.get("concetti_mancanti"):
+            st.markdown("**Concetti mancanti**")
+            st.markdown("\n".join(f"- {x}" for x in ev["concetti_mancanti"]))
+        if ev.get("errori"):
+            st.markdown("**Errori rispetto alla sbobina**")
+            for e in ev["errori"]:
+                icon = {"grave": ":red[●]", "moderata": ":orange[●]"}.get(e.get("gravita"), ":yellow[●]")
+                st.markdown(f"{icon} Hai detto: _{e.get('detto', '')}_  \n→ Sbobina: {e.get('corretto_secondo_sbobina', '')}")
+    with b:
+        if ev.get("scaletta_seguita"):
+            st.markdown(f"**Scaletta:** {ev['scaletta_seguita']}")
+        if ev.get("punti_di_esitazione"):
+            st.markdown("**Dove ti sei bloccato**")
+            st.markdown("\n".join(f"- _{p.get('contesto', '')}_: {p.get('commento', '')}" for p in ev["punti_di_esitazione"]))
+        if ev.get("consigli"):
+            st.markdown("**Consigli**")
+            st.markdown("\n".join(f"- {x}" for x in ev["consigli"]))
+        if ev.get("da_ripassare"):
+            st.markdown("**Da rileggere**")
+            st.markdown("\n".join(f"- {x}" for x in ev["da_ripassare"]))
+
+    with st.expander("Metriche di fluenza"):
+        m = metrics
+        cols = st.columns(4)
+        cols[0].metric("Velocità", f"{m['speech_rate_wpm']:.0f} parole/min")
+        cols[1].metric("Tempo in pausa", f"{m['pause_ratio'] * 100:.0f}%")
+        cols[2].metric("Pause > 3 s", m["n_pauses_long"])
+        cols[3].metric("Pausa più lunga", f"{m['longest_pause_s']:.1f} s")
+        cols = st.columns(4)
+        cols[0].metric("Riempitivi (ehm…)", m["hard_fillers"])
+        cols[1].metric("Intercalari (cioè…)", m["soft_fillers"])
+        cols[2].metric("Ripetizioni", m["repetitions"])
+        cols[3].metric("Durata", f"{m['duration_s'] / 60:.1f} min")
+        if m["pauses"]:
+            dfp = pd.DataFrame(m["pauses"])
+            dfp["minuto"] = (dfp["start"] / 60).round(2)
+            st.caption("Pause nel tempo (secondi)")
+            st.bar_chart(dfp, x="minuto", y="duration", height=200)
+            st.dataframe(dfp.sort_values("duration", ascending=False).head(8)[["minuto", "duration", "before", "after"]]
+                         .rename(columns={"duration": "secondi", "before": "dopo", "after": "prima di"}), hide_index=True)
+    with st.expander("Trascrizione con pause"):
+        st.write(annotated)
+
+
+def audio_answer(key: str, label: str):
+    """Microfono o file: ritorna l'audio scelto (o None)."""
+    t1, t2 = st.tabs([":material/mic: Registra", ":material/upload_file: Carica audio"])
+    with t1:
+        rec = st.audio_input(label, key=f"rec{key}")
+    with t2:
+        up = st.file_uploader("File audio", type=["wav", "mp3", "m4a", "ogg", "webm", "flac"], key=f"up{key}")
+    return rec or up
+
+
+def save_audio(audio, prefix: str) -> str:
+    ext = audio.name.rsplit(".", 1)[-1] if "." in getattr(audio, "name", "") else "wav"
+    path = config.AUDIO_DIR / f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.{ext}"
+    path.write_bytes(audio.getvalue())
+    return str(path)
+
+
+def show_answer(question: str, heard: str, a: dict):
+    """Una domanda con la risposta data e la sua valutazione."""
+    icon = ":green[●]" if a["punteggio"] >= 8 else ":yellow[●]" if a["punteggio"] >= 6 else ":red[●]"
+    st.markdown(f"**{question}**  \n{icon} **{a['punteggio']}/10** · {a['commento']}")
+    if heard:
+        st.caption(f"Hai detto: {heard}")
+    if a["mancava"]:
+        st.markdown("Mancava: " + "; ".join(a["mancava"]))
+    for e in a["errori"]:
+        st.markdown(f"{ {'grave': ':red[●]', 'moderata': ':orange[●]'}.get(e['gravita'], ':yellow[●]')} Hai detto: _{e.get('detto', '')}_  \n"
+                    f"→ Corretto: {e.get('corretto_secondo_sbobina', '')}")
+    if a["risposta_modello"]:
+        st.markdown(f":material/lightbulb: **Come rispondere:** {a['risposta_modello']}")
+
+
+def professor_questions(ex: dict, ch: dict, ev: dict, sid: int):
+    """Le domande del professore dopo una ripetizione: rispondi a voce, la valutazione resta nella sessione."""
+    qs = ev.get("domande_del_professore") or []
+    if not qs:
+        return
+    done = ev.setdefault("risposte_domande", {})
+    st.subheader("Rispondi alle domande del professore")
+    st.caption(f"Facoltativo ({len(done)} su {len(qs)} fatte): rispondi a voce come all'orale e ricevi subito la correzione. "
+               "Non cambia il voto né il prossimo ripasso.")
+    for i, q in enumerate(qs):
+        a = done.get(str(i))
+        with st.expander(f"{':material/check_circle:' if a else ':material/mic:'} {i + 1}. {q}", expanded=st.session_state.get("q_open") == (sid, i)):
+            if a:
+                show_answer(q, a["ann"], a)
+            key = f"q{sid}_{i}_{a['volta'] if a else 0}"
+            if res := voice_check(key, q, ch, ex["name"]):
+                done[str(i)] = dict(res, volta=(a["volta"] if a else 0) + 1)
+                db.update_session_evaluation(con, sid, ev)
+                st.session_state["q_open"] = (sid, i)          # dopo la valutazione la correzione resta aperta
+                st.rerun()
+
+
+def rating_buttons(ex: dict, ch: dict, suggested: int | None, session_id: int | None, score: float | None,
+                   key: str):
+    """I quattro tasti di Anki con l'intervallo che ne risulterebbe."""
+    opts, exam_d = ex["options"], ex["exam_date_d"]
+    load = db.due_load(con, ex["id"])
+    prev = srs.preview(ch["card_json"], today(), opts, exam_d, load)
+    if suggested:
+        st.caption(f"Tasto suggerito in base al voto: **{srs.RATINGS[suggested]}**. Puoi sceglierne un altro.")
+    cols = st.container(key=f"voti_{key}").columns(4)
+    for col, (r, label) in zip(cols, srs.RATINGS.items()):
+        if col.button(f"{label}\n\n{srs.fmt_interval(prev[r])}", key=f"{key}_{r}", width="stretch",
+                      type="primary" if r == suggested else "secondary"):
+            do_rate(ex, ch, r, session_id, score)
+
+
+def do_rate(ex, ch, r, session_id, score):
+    card, due = srs.review(ch["card_json"], r, today(), ex["options"], ex["exam_date_d"], db.due_load(con, ex["id"]))
+    db.apply_rating(con, session_id, ch["id"], r, card, due, score)
+    st.session_state.pop("pending", None)
+    st.session_state["last_done"] = f"«{ch['title']}» → {srs.RATINGS[r]}: prossimo ripasso {due.strftime('%d/%m/%Y')}"
+    nxt = next_in_queue(ex)
+    goto("Ripeti", chapter_id=nxt["id"]) if nxt else goto("Oggi")
+
+
+def next_in_queue(ex):
+    q = db.queue(con, ex["id"], ex["options"])
+    items = q["ripassi"] + q["nuovi"]
+    return items[0] if items else None
+
+
+# ================================================================ calendario (UI)
+LEVEL_LABEL = {"riposo": "Riposo", "ridotto": "Ridotto", "normale": "Normale"}
+LEVEL_ICON = {"riposo": ":material/bed:", "ridotto": "◐", "normale": ""}
+CYCLE = {"normale": "ridotto", "ridotto": "riposo", "riposo": "normale"}
+MONTHS = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre",
+          "ottobre", "novembre", "dicembre"]
+
+
+def weekday_sliders(levels: dict[int, str], nuovi: float, max_rip: int, fattore: float, key: str,
+                    persist: bool = False) -> dict[str, str]:
+    """Un cursore per ogni giorno della settimana (Riposo · Ridotto · Normale), come gli Easy Days di Anki:
+    regola il carico di ripetizioni (argomenti nuovi e ripassi) di quel giorno."""
+    out = {}
+    for i in range(7):
+        c1, c2, c3 = st.columns([1.2, 4, 1.3], vertical_alignment="center")
+        c1.markdown(f"**{WEEKDAYS[i]}**")
+        if persist:   # il valore vive in session_state e sopravvive al cambio di pagina
+            st.session_state.setdefault(f"{key}{i}", levels.get(i, "normale"))
+            kw = {}
+        else:
+            kw = {"value": levels.get(i, "normale")}
+        lv = c2.select_slider(WEEKDAYS[i], list(agenda.LEVELS[::-1]), format_func=LEVEL_LABEL.get, key=f"{key}{i}",
+                              label_visibility="collapsed", **kw)
+        f = 0 if lv == "riposo" else fattore if lv == "ridotto" else 1
+        c3.caption(f"≈ {nuovi * f:g} nuovi · fino a {max(1, round(max_rip * f))} ripassi" if f else "nessuna ripetizione")
+        out[str(i)] = lv
+    return out
+
+
+def calendar_picker(start: date, end: date | None, base, overrides: dict[str, str], key: str,
+                    holidays: dict[str, str] | None = None) -> str | None:
+    """Calendario mensile cliccabile. Ogni clic su un giorno lo fa passare Normale → Ridotto → Riposo → Normale.
+    `base(d)` = livello senza eccezioni; `overrides` = eccezioni per data. Ritorna la data ISO cliccata (o None)."""
+    import calendar as _cal
+    end = end or start + timedelta(days=60)
+    holidays = holidays or {}
+    months, y, m = [], start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        months.append(f"{y}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    sel = st.segmented_control("Mese", months, format_func=lambda ym: f"{MONTHS[int(ym[5:]) - 1]} {ym[:4]}",
+                               default=months[0], key=f"{key}_m", label_visibility="collapsed") or months[0]
+    if sel not in months:
+        sel = months[0]
+    sel = (int(sel[:4]), int(sel[5:]))
+    st.caption("Clicca un giorno per cambiarlo: normale → ◐ ridotto → :material/bed: riposo → normale. "
+               ":material/celebration: festività · :material/school: esame · i giorni contornati sono eccezioni rispetto al giorno della settimana.")
+    head = st.columns(7)
+    for i, n in enumerate(WEEKDAYS):
+        head[i].markdown(f"<div style='text-align:center'><b>{n[:3]}</b></div>", unsafe_allow_html=True)
+    clicked = None
+    for week in _cal.Calendar().monthdatescalendar(*sel):
+        cols = st.columns(7)
+        for i, d in enumerate(week):
+            if d.month != sel[1] or d < start or d > end:
+                cols[i].markdown("&nbsp;", unsafe_allow_html=True)
+                continue
+            iso = d.isoformat()
+            if end and d == end:
+                cols[i].button(f":material/school: {d.day}", key=f"{key}_{iso}", disabled=True, width="stretch",
+                               help="Giorno dell'esame")
+                continue
+            lv = overrides.get(iso) or base(d)
+            label = f"{LEVEL_ICON[lv]} {d.day}{' :material/celebration:' if iso in holidays else ''}".strip()
+            if cols[i].button(label, key=f"{key}_{iso}", width="stretch",
+                              type="primary" if lv == "riposo" else "secondary",
+                              help=f"{LEVEL_LABEL[lv]}{' · ' + holidays[iso] if iso in holidays else ''}"
+                                   f"{' · eccezione' if iso in overrides else ''}"):
+                clicked = iso
+    return clicked
+
+
+def cycle_override(overrides: dict[str, str], iso: str, base_level: str) -> dict[str, str]:
+    cur = overrides.get(iso, base_level)
+    nxt = CYCLE[cur]
+    out = dict(overrides)
+    if nxt == base_level:
+        out.pop(iso, None)
+    else:
+        out[iso] = nxt
+    return out
+
+
+PLAN_HINT_EXAMPLE = ("es. Inizia dalla psicopatologia generale. Metti schizofrenia e disturbi dell'umore ad alta priorità: "
+                     "il prof li chiede sempre. Lascia la NPI per ultima. Il mercoledì ho tirocinio, solo argomenti brevi.")
+PLAN_HINT_HELP = ("Vengono aggiunte al prompt ogni volta che DeepSeek crea o rigenera il piano. Calendario, data d'esame "
+                  "e giorni di riposo restano comunque rispettati.")
+
+
+def plan_hints_editor(ex):
+    with st.expander(":material/edit_note: Indicazioni personali per DeepSeek", expanded=not ex["options"].get("indicazioni_piano")):
+        txt = st.text_area("Cosa deve tenere presente DeepSeek quando crea il piano", ex["options"].get("indicazioni_piano", ""),
+                           height=120, placeholder=PLAN_HINT_EXAMPLE, help=PLAN_HINT_HELP, key="plan_hints")
+        seq = st.checkbox(":material/menu_book: Studia i capitoli nella stessa sequenza delle sbobine", ex["options"].get("ordine_sbobine", True),
+                          key="plan_seq", help="Vale da quando salvi e rigeneri il piano.")
+        c1, c2 = st.columns(2)
+        save = c1.button("Salva indicazioni")
+        regen = c2.button("Salva e rigenera il piano da oggi", type="primary", disabled=not has_key(),
+                          help="Ripianifica con DeepSeek gli argomenti non ancora studiati")
+        if save or regen:
+            db.update_exam(con, ex["id"], options=dict(ex["options"], indicazioni_piano=txt.strip(), ordine_sbobine=seq))
+            if regen:
+                with st.spinner("DeepSeek ripianifica con le tue indicazioni…"):
+                    build_plan(ex["id"], True)
+            st.session_state["last_done"] = "Indicazioni salvate" + (" e piano rigenerato." if regen else ".")
+            st.rerun()
+        if not has_key():
+            st.caption("Serve la chiave DeepSeek: senza, il piano automatico non usa le indicazioni.")
+
+
+@st.cache_data(show_spinner=False)
+def quick_count(name: str, data: bytes) -> int:
+    """Numero di argomenti stimato dai titoli (senza DeepSeek), per l'anteprima del ritmo."""
+    try:
+        return len(planner.split(text_extract.extract(name, data), use_ai=False))
+    except Exception:
+        return 0
+
+
+def pace_feedback(n: int, exam_date: date, opts: dict, estimated: bool = False, pages: float | None = None):
+    """Dice se il ritmo scelto basta per arrivare preparati all'esame."""
+    nuovi = opts.get("nuovi_al_giorno", 2)
+    fin = planner.finish_date(n, today(), exam_date, opts)
+    dl = planner.intro_deadline(today(), exam_date)
+    sug = planner.suggest_new_per_day(n, today(), exam_date, opts)
+    head = f"{'Argomenti stimati dai titoli' if estimated else 'Capitoli'}: **{n}**"
+    if pages:
+        head += f" · **{pages:.0f} pagine**, in media {pages / n * nuovi:.0f} pagine nuove al giorno"
+    head += ". "
+    if fin and fin <= dl:
+        rest = len(agenda.study_days(fin + timedelta(days=1), exam_date - timedelta(days=1), opts))
+        st.success(head + f"Con {nuovi} al giorno finisci le prime ripetizioni il **{fin.strftime('%d/%m')}** e "
+                   f"restano {rest} giorni di studio solo per i ripassi.")
+    elif fin:
+        st.warning(head + f"Con {nuovi} al giorno finiresti le prime ripetizioni il {fin.strftime('%d/%m')}, troppo "
+                   f"a ridosso dell'esame (consigliato entro il {dl.strftime('%d/%m')}). Servono almeno **{sug} al giorno**.")
+    else:
+        st.error(head + f"Con {nuovi} al giorno non finisci prima dell'esame: servono almeno **{sug} al giorno** "
+                 "(o meno giorni di riposo).")
+
+
+# ======================================================================== pagine
+NW_KEYS = ["nw_name", "nw_date", "nw_profile", "nw_nuovi", "nw_maxrev", "nw_f", "nw_hol", "nw_pasted", "nw_use_ai",
+           "nw_guide", "nw_ref", "nw_ix_hints", "nw_seq"] + [f"nw{i}" for i in range(7)]
+NW_STATE = ["nw_overrides", "nw_files", "nw_up", "nw_index", "nw_index_sig", "nw_index_mode", "nw_index_err", "nw_ix_v", "nw_pages", "nw_ref_sig", "nw_segs"]
+
+
+def page_label(c: dict) -> str:
+    """'6,5 pagine (p. 12–18) · ' per un argomento salvato, '' se le pagine non sono note."""
+    if not c.get("pages"):
+        return ""
+    return planner.fmt_pages({"pagine": c["pages"], "pag_da": c.get("page_from"), "pag_a": c.get("page_to")}) + " · "
+
+
+def chapter_title(c: dict) -> str:
+    t, s = c.get("titolo") or "Capitolo", (c.get("sezione") or "").strip()
+    return f"{s} · {t}" if s and not t.lower().startswith(s.lower()) else t
+
+
+INDEX_COLS = {"Includi": "incl", "Sezione": "sezione", "Capitolo": "titolo", "Unisci al precedente": "merge"}
+
+
+def _apply_index_edits():
+    ss = st.session_state
+    ed = ss.get(f"nw_ix_{ss.get('nw_ix_v', 0)}") or {}
+    rows = [dict(r) for r in ss.get("nw_index", [])]
+    for i, ch in (ed.get("edited_rows") or {}).items():
+        for col, val in ch.items():
+            if col in INDEX_COLS:
+                rows[int(i)][INDEX_COLS[col]] = val
+    out = []
+    for r in rows:
+        if r.pop("merge", False) and out:
+            out[-1]["testo"] += "\n\n" + r["testo"]
+            out[-1]["parole"] = planner.words(out[-1]["testo"])
+        else:
+            out.append(r)
+    ss["nw_index"] = out
+    ss["nw_ix_v"] = ss.get("nw_ix_v", 0) + 1
+
+
+def index_editor():
+    ss = st.session_state
+    index = planner.assign_pages(ss["nw_index"], ss.get("nw_pages", {}))
+    by_sec = {}
+    for c in index:
+        if c.get("incl", True):
+            k = c.get("sezione") or c["file"]
+            by_sec[k] = by_sec.get(k, 0) + 1
+    n = sum(by_sec.values())
+    tot_p = sum(c.get("pagine") or 0 for c in index if c.get("incl", True))
+    st.success(f"Indice creato {ss.get('nw_index_mode', '')}: **{n} capitoli**"
+               + (f", **{tot_p:.0f} pagine**" if tot_p else "") + " · "
+               + " · ".join(f"{k}: {v}" for k, v in by_sec.items()))
+    df = pd.DataFrame([{"Includi": c.get("incl", True), "Sezione": c.get("sezione", ""), "Capitolo": c["titolo"],
+                        "Pagine": c.get("pagine"),
+                        "Da pag.": c.get("pag_da"), "A pag.": c.get("pag_a"),
+                        "Parole": c["parole"], "Minuti": planner.est_minutes(c["testo"]),
+                        "Sezioni unite": c.get("segmenti", 1),
+                        "Inizia con": " ".join(c["testo"].split()[:14]) + "…", "File": c["file"],
+                        "Unisci al precedente": False} for c in index])
+    st.data_editor(df, hide_index=True, width="stretch", num_rows="fixed", key=f"nw_ix_{ss.get('nw_ix_v', 0)}",
+                   on_change=_apply_index_edits, disabled=["Pagine", "Da pag.", "A pag.", "Parole", "Minuti", "Sezioni unite", "Inizia con", "File"],
+                   column_config={"Includi": st.column_config.CheckboxColumn(width="small"),
+                                  "Unisci al precedente": st.column_config.CheckboxColumn(
+                                      help="Unisce questo capitolo a quello sopra"),
+                                  "Pagine": st.column_config.NumberColumn(format="%.1f",
+                                                                          help="Pagine del file originale (PDF); per .docx/.txt sono stimate"),
+                                  "Minuti": st.column_config.NumberColumn(help="Prima lettura + prima ripetizione")})
+    st.caption("Ogni capitolo è un argomento d'esame completo (definizione, clinica, diagnosi, terapia). Puoi rinominare "
+               "capitoli e sezioni, escludere quelli che non porti all'esame e unire un capitolo al precedente. "
+               "Le modifiche restano anche se cambi sezione.")
+    hints = (ss.get("nw_ix_hints") or "").strip()
+    if st.button(":material/replay: Rifai l'indice con le mie indicazioni", disabled=not has_key(), type="primary" if hints else "secondary",
+                 help="DeepSeek rifà la divisione in capitoli seguendo le tue correzioni (riquadro «:material/edit_note: Correzioni e "
+                      "preferenze per l'indice» qui sopra). Non rilegge le sbobine: pochi secondi, pochi centesimi."):
+        if not hints:
+            st.warning("Scrivi prima le tue correzioni nel riquadro «:material/edit_note: Correzioni e preferenze per l'indice» qui sopra.")
+        else:
+            with st.spinner("DeepSeek rifà l'indice seguendo le tue indicazioni…"):
+                try:
+                    ss["nw_index"] = [dict(c, incl=c.get("incl", True)) for c in planner.group_index(
+                        ss.get("nw_segs") or ss["nw_index"], reference=ss.get("nw_ref", ""), hints=hints,
+                        previous=ss["nw_index"])]
+                    ss.pop("nw_index_err", None)
+                except planner.IndexError_ as err:
+                    ss["nw_index_err"] = f"non sono riuscito a rifare l'indice ({err})."
+            ss["nw_ix_v"] = ss.get("nw_ix_v", 0) + 1
+            st.rerun()
+    with st.expander(":material/visibility: Leggi un capitolo"):
+        i = st.selectbox("Capitolo", range(len(index)), format_func=lambda k: chapter_title(index[k]), key="nw_ix_view")
+        st.write(index[i]["testo"][:6000] + ("…" if len(index[i]["testo"]) > 6000 else ""))
+
+
+REF_HELP = ("Se hai un indice giusto del corso (il sommario di un libro di riassunti, il programma d'esame…), "
+            "DeepSeek usa quelle voci come capitoli: è il modo più sicuro per non spezzare una malattia in tanti "
+            "capitoli. L'ordine può essere diverso da quello delle sbobine.")
+
+
+INDEX_HINT_EXAMPLE = ("Es.: «Personalità» e «Disturbi di personalità» devono essere due capitoli separati.\n"
+                      "Hai unito la paralisi cerebrale all'esame neurologico: sono argomenti diversi.\n"
+                      "Psicologia: fai capitoli più piccoli, uno per lezione.\n"
+                      "Escludi il riepilogo «Argomenti test».\n"
+                      "Usa titoli brevi come nel programma.")
+
+
+def hints_input():
+    """Correzioni e preferenze dello studente per DeepSeek, usate quando crea o rifà l'indice."""
+    ss = st.session_state
+    with st.expander(":material/edit_note: Correzioni e preferenze per l'indice", expanded=bool(ss.get("nw_ix_hints"))):
+        st.caption("Scrivi a DeepSeek cosa ha sbagliato o come vuoi i capitoli (unire, dividere, escludere, titoli…). "
+                   "Le indicazioni valgono quando analizzi le sbobine e quando premi «:material/replay: Rifai l'indice con le mie "
+                   "indicazioni», che rifà solo la divisione in capitoli in pochi secondi, senza rileggere le sbobine.")
+        st.text_area("Indicazioni per DeepSeek", key="nw_ix_hints", height=130, placeholder=INDEX_HINT_EXAMPLE)
+
+
+def reference_input():
+    """Indice di riferimento facoltativo: incollato o preso dal sommario di un PDF di riassunti."""
+    ss = st.session_state
+    with st.expander(":material/menu_book: Indice di riferimento (facoltativo, consigliato)", expanded=bool(ss.get("nw_ref"))):
+        st.caption(REF_HELP)
+        ups = st.file_uploader("Carica il PDF (o il testo) con l'indice, es. i riassunti: prendo il sommario dalle prime pagine",
+                               type=["pdf", "docx", "txt", "md"], accept_multiple_files=True, key="nw_ref_up")
+        if ups:
+            sig = hashlib.sha1(b"".join(u.name.encode() + hashlib.sha1(u.getvalue()).digest() for u in ups)).hexdigest()
+            if ss.get("nw_ref_sig") != sig:
+                parts = []
+                for u in ups:
+                    try:
+                        text = text_extract.extract(u.name, u.getvalue(), max_pages=4) if u.name.lower().endswith(".pdf") \
+                            else text_extract.extract(u.name, u.getvalue())
+                    except Exception as e:  # file illeggibile: lo dico e vado avanti
+                        st.warning(f"Non riesco a leggere «{u.name}»: {e}")
+                        continue
+                    parts.append(planner.reference_from_text(text[:20000]))
+                ss["nw_ref"] = "\n".join(p for p in parts if p)
+                ss["nw_ref_sig"] = sig
+        st.text_area("Voci dell'indice, una per riga (puoi correggerle)", key="nw_ref", height=180,
+                     placeholder="Depressione\nDisturbi bipolari\nDisturbi d'ansia\n…")
+        voci = planner.parse_reference(ss.get("nw_ref", ""))
+        if voci:
+            st.caption(f"DeepSeek userà {len(voci)} voci come capitoli. Le parti delle sbobine che non c'entrano "
+                       "(es. un'altra materia) diventano capitoli a parte.")
+
+
+def keep_new_exam_form():
+    """Streamlit cancella lo stato dei widget di una pagina quando ne visiti un'altra: lo ri-assegniamo a ogni
+    esecuzione così il modulo «Nuovo esame» resta compilato finché non crei l'esame o lo svuoti."""
+    for k in NW_KEYS:
+        if k in st.session_state:
+            st.session_state[k] = st.session_state[k]
+
+
+def reset_new_exam_form():
+    for k in NW_KEYS + NW_STATE:
+        st.session_state.pop(k, None)
+
+
+def page_new_exam():
+    head("Nuovo esame")
+    st.caption("Carica le sbobine una volta: l'app le divide in argomenti e DeepSeek costruisce il piano "
+               "fino alla data dell'esame. Poi ogni giorno trovi in «Oggi» cosa ripetere. "
+               "Quello che inserisci resta qui anche se passi a un'altra sezione.")
+    ss = st.session_state
+    for k, v in {"nw_name": "", "nw_date": today() + timedelta(days=45), "nw_profile": list(PROFILES)[-1],
+                 "nw_nuovi": int(db.DEFAULT_OPTIONS["nuovi_al_giorno"]),
+                 "nw_maxrev": int(db.DEFAULT_OPTIONS["max_ripassi_al_giorno"]),
+                 "nw_f": float(db.DEFAULT_OPTIONS.get("fattore_ridotto", 0.5)), "nw_hol": True, "nw_pasted": "",
+                 "nw_use_ai": has_key(), "nw_guide": "", "nw_ref": "", "nw_ix_hints": "", "nw_seq": True}.items():
+        ss.setdefault(k, v)
+    if ss["nw_date"] < today() + timedelta(days=2):
+        ss["nw_date"] = today() + timedelta(days=2)
+    name = st.text_input("Esame", placeholder="es. Patologia sistematica II", key="nw_name")
+    c1, c2 = st.columns(2)
+    exam_date = c1.date_input("Data dell'esame", min_value=today() + timedelta(days=2), format="DD/MM/YYYY", key="nw_date")
+    profile = c2.radio("Tipo di materia (griglia di valutazione)", list(PROFILES), format_func=PROFILES.get, key="nw_profile",
+                       help="\n\n".join(f"**{v['nome']}**: {v['esempi']}" for v in RUBRIC["profili"].values()))
+    st.subheader("Ritmo di studio")
+    c1, c2 = st.columns(2)
+    nuovi = c1.number_input("Argomenti nuovi al giorno", 1, 30, key="nw_nuovi",
+                            help="Quanti capitoli nuovi studi e ripeti per la prima volta in un giorno normale. "
+                                 "È la scelta principale: il piano parte da qui. Sotto vedi se basta per arrivare preparato.")
+    maxrev = c2.number_input("Ripassi massimi al giorno", 1, 200, key="nw_maxrev")
+    st.caption("Il tempo di studio al giorno resta impostabile (facoltativo) in «Opzioni».")
+    st.subheader("Carico di ripetizioni per giorno della settimana")
+    st.caption("Come gli *Easy Days* di Anki: sposta il cursore per decidere quanto carico di ripetizioni "
+               "(nuovi e ripassi) vuoi in ogni giorno.")
+    levels = weekday_sliders({i: ("riposo" if i == 6 else "normale") for i in range(7)}, nuovi, maxrev, float(ss["nw_f"]),
+                             key="nw", persist=True)
+    fattore = st.slider("Un giorno ridotto vale (frazione del carico normale)", 0.1, 0.9, step=0.05,
+                        format="%.2f", key="nw_f")
+    st.subheader("Giorni in cui sai già che non studierai")
+    holidays_on = st.checkbox("Festività italiane come riposo", key="nw_hol")
+    hol = agenda.italian_holidays(today(), exam_date) if holidays_on else {}
+    ov = st.session_state.setdefault("nw_overrides", {})
+    wl = {int(k): v for k, v in levels.items()}
+    base = lambda d: "riposo" if d.isoformat() in hol else wl[d.weekday()]
+    if iso := calendar_picker(today(), exam_date, base, ov, key="nwcal", holidays=hol):
+        st.session_state["nw_overrides"] = cycle_override(ov, iso, base(date.fromisoformat(iso)))
+        st.rerun()
+    days = agenda.study_days(today(), exam_date - timedelta(days=1),
+                             {"livelli_settimana": levels, "giorni_speciali": {**{d: "riposo" for d in hol}, **ov}})
+    st.caption(f"Giorni di studio fino all'esame: **{len(days)}** su {(exam_date - today()).days}. "
+               "Potrai cambiare tutto anche dopo in «Opzioni»: il piano si riadatta da solo.")
+    cal_opts = {"livelli_settimana": levels, "fattore_ridotto": fattore, "nuovi_al_giorno": nuovi,
+                "giorni_speciali": {**{d: "riposo" for d in hol}, **ov}}
+    kept = ss.setdefault("nw_files", {})   # i file caricati restano qui anche cambiando pagina
+    up = st.file_uploader("Sbobine (.pdf, .docx, .txt, .md) — anche più file", type=["pdf", "docx", "txt", "md"],
+                          accept_multiple_files=True, key=f"nw_up_{ss.setdefault('nw_up', 0)}")
+    for f in up or []:
+        kept[f.name] = f.getvalue()
+    if kept:
+        c1, c2 = st.columns([4, 1], vertical_alignment="center")
+        c1.caption("File pronti: " + ", ".join(kept))
+        if c2.button("Rimuovi i file"):
+            ss["nw_files"] = {}
+            ss["nw_up"] += 1
+            st.rerun()
+    files = [SimpleNamespace(name=n, getvalue=(lambda b=b: b)) for n, b in kept.items()]
+    pasted = st.text_area("…oppure incolla il testo", height=120, key="nw_pasted")
+    use_ai = st.checkbox("Usa DeepSeek per creare il piano di studio", key="nw_use_ai", disabled=not has_key(),
+                         help="Senza chiave API: piano automatico in ordine.")
+    use_ai = use_ai and has_key()
+    st.checkbox(":material/menu_book: Studia i capitoli nella stessa sequenza delle sbobine", key="nw_seq",
+                help="Consigliato. Se lo togli, DeepSeek può anticipare gli argomenti più importanti o i prerequisiti.")
+    guide = st.text_area(":material/edit_note: Indicazioni personali per DeepSeek sul piano (facoltativo)", height=100, disabled=not use_ai,
+                         placeholder=PLAN_HINT_EXAMPLE, help=PLAN_HINT_HELP, key="nw_guide")
+
+    # ---- indice dei capitoli
+    st.subheader("Indice dei capitoli")
+    sources = [(f.name, f.getvalue()) for f in files] + ([("testo incollato.txt", pasted.encode())] if pasted.strip() else [])
+    sig = hashlib.sha1(b"".join(n.encode() + hashlib.sha1(b).digest() for n, b in sources)).hexdigest() if sources else ""
+    index = ss.get("nw_index")
+    stale = bool(index) and ss.get("nw_index_sig") != sig
+    st.caption("DeepSeek legge tutte le sbobine (anche molto lunghe, a blocchi) e le divide in capitoli d'esame, "
+               "riconoscendo le sezioni (es. Psichiatria, NPI, Psicologia). Ogni capitolo diventa una carta da ripetere. "
+               "Controlli e correggi l'indice prima di creare il piano.")
+    reference_input()
+    hints_input()
+    c1, c2 = st.columns([2, 1])
+    if c1.button(":material/toc: Analizza le sbobine con DeepSeek" if not index or stale else ":material/refresh: Rifai l'indice con DeepSeek",
+                 type="primary" if (not index or stale) else "secondary", disabled=not (sources and has_key())):
+        ss.pop("nw_index_err", None)
+        chapters = []
+        bar = st.progress(0.0, "Leggo le sbobine…")
+        try:
+            for k, (fname, data) in enumerate(sources):
+                text, pw, _ = text_extract.extract_with_pages(fname, data)
+                ss.setdefault("nw_pages", {})[fname] = pw
+                chapters += planner.build_index(
+                    fname, text, progress=lambda i, n, k=k, fname=fname: bar.progress(
+                        min((k + i / n) / len(sources), 1.0) * 0.9, f"DeepSeek legge «{fname}»: blocco {i} di {n}"))
+        except planner.IndexError_ as err:
+            ss["nw_index_err"] = str(err)
+        else:
+            bar.progress(0.95, f"DeepSeek riunisce {len(chapters)} sezioni nei capitoli d'esame…")
+            ss["nw_segs"] = [dict(c) for c in chapters]
+            try:
+                chapters = planner.group_index(chapters, reference=ss.get("nw_ref", ""), hints=ss.get("nw_ix_hints", ""))
+            except planner.IndexError_ as err:
+                ss["nw_index_err"] = (f"ho letto le sbobine ma non sono riuscito a riunirle in capitoli d'esame ({err}). "
+                                      "Ti mostro le sezioni trovate: puoi riprovare con «:material/replay: Rifai l'indice con le mie indicazioni».")
+            ss.update(nw_index=[dict(c, incl=c.get("incl", True)) for c in chapters], nw_index_sig=sig,
+                      nw_index_mode="DeepSeek")
+        st.rerun()
+    if c2.button("Dividi senza DeepSeek", disabled=not sources,
+                 help="Per titoli e blocchi di ~2000 parole: meno preciso, da usare solo se DeepSeek non è disponibile."):
+        chapters = []
+        for fname, data in sources:
+            text, pw, _ = text_extract.extract_with_pages(fname, data)
+            ss.setdefault("nw_pages", {})[fname] = pw
+            chapters += planner.local_index(fname, text)
+        ss.update(nw_index=[dict(c, incl=True) for c in chapters], nw_index_sig=sig, nw_index_mode="senza DeepSeek",
+                  nw_segs=[dict(c) for c in chapters])
+        ss.pop("nw_index_err", None)
+        st.rerun()
+    if not has_key():
+        st.warning("Manca la chiave DeepSeek: l'indice automatico dei capitoli non è disponibile. "
+                   "Aggiungi la chiave DeepSeek in «Guida iniziale», oppure usa «Dividi senza DeepSeek».")
+    if err := ss.get("nw_index_err"):
+        if ss.get("nw_index"):
+            st.warning(f"Attenzione: {err}")
+        else:
+            st.error(f"Non ho creato l'indice: {err}  \nNessun esame è stato creato. Puoi riprovare oppure usare "
+                     "«Dividi senza DeepSeek».")
+    if stale:
+        st.warning("Hai cambiato le sbobine dopo l'analisi: rifai l'indice prima di creare l'esame.")
+    index = ss.get("nw_index") or []
+    if index and not stale:
+        index_editor()
+        index = planner.assign_pages(ss["nw_index"], ss.get("nw_pages", {}))
+        chosen = [c for c in index if c.get("incl", True)]
+        if chosen:
+            pace_feedback(len(chosen), exam_date, cal_opts, pages=sum(c.get("pagine") or 0 for c in chosen) or None)
+    else:
+        chosen = []
+
+    c1, c2 = st.columns([3, 1])
+    if c2.button(":material/ink_eraser: Svuota il modulo"):
+        reset_new_exam_form()
+        st.rerun()
+    if not c1.button("Crea esame e piano di studio", type="primary", disabled=not (name and chosen and not stale),
+                     help=None if chosen else "Prima crea l'indice dei capitoli"):
+        return
+
+    with st.status("Preparo l'esame…", expanded=True) as status:
+        topics = [(chapter_title(c), c["testo"]) for c in chosen]
+        special = {**{d: "riposo" for d in hol}, **{d: v for d, v in ov.items() if today().isoformat() <= d < exam_date.isoformat()}}
+        opts = {**db.DEFAULT_OPTIONS, "nuovi_al_giorno": int(nuovi), "max_ripassi_al_giorno": int(maxrev), "livelli_settimana": levels,
+                "fattore_ridotto": fattore, "giorni_speciali": dict(sorted(special.items())),
+                "indicazioni_piano": guide.strip(), "indice_riferimento": ss.get("nw_ref", "").strip(),
+                "indicazioni_indice": ss.get("nw_ix_hints", "").strip(), "ordine_sbobine": bool(ss.get("nw_seq", True))}
+        eid = db.add_exam(con, name, exam_date, profile, opts)
+        for i, c in enumerate(chosen):
+            db.add_chapter(con, eid, chapter_title(c), c["testo"], i, c.get("pagine"), c.get("pag_da"), c.get("pag_a"))
+        st.write(f"{len(topics)} argomenti salvati. Creo il piano di studio…")
+        build_plan(eid, use_ai)
+        status.update(label="Esame pronto", state="complete")
+    st.session_state["exam_id"] = eid
+    reset_new_exam_form()
+    goto("Piano")
+
+
+def build_plan(eid: int, use_ai: bool):
+    """(Ri)pianifica solo gli argomenti mai studiati, a partire da oggi."""
+    ex = db.exam(con, eid)
+    chs = [c for c in db.chapters(con, eid) if c["due"] is None and not c["suspended"]]
+    if not chs or not ex["exam_date_d"]:
+        return
+    topics = [{"id": c["id"], "titolo": c["title"], "parole": planner.words(c["text"]), "pagine": c.get("pages"),
+               "minuti": planner.est_minutes(c["text"]), "anteprima": c["text"][:250]} for c in chs]
+    try:
+        plan = planner.make_plan(ex["name"], ex["profile"], topics, today(), ex["exam_date_d"], ex["options"],
+                                 use_ai=use_ai)
+    except Exception as e:
+        st.warning(f"Piano con DeepSeek non riuscito: {deepseek.explain_error(e)} Ho usato il piano automatico "
+                   "(stesso ritmo e calendario, capitoli in ordine): puoi rigenerarlo con DeepSeek da «Piano».")
+        plan = planner.make_plan(ex["name"], ex["profile"], topics, today(), ex["exam_date_d"], ex["options"],
+                                 use_ai=False)
+    for a in plan["argomenti"]:
+        db.update_chapter(con, a["id"], planned_date=a["data_studio"], priority=a["priorita"], note=a.get("nota", ""))
+    opts = dict(ex["options"], ultimo_adattamento=today().isoformat())
+    db.update_exam(con, eid, plan=plan, options=opts)
+    if opts.get("combinato"):          # le date restano quelle del piano combinato, in accordo con gli altri esami
+        multi.replan(con, today())
+
+
+def countdown(ex) -> str:
+    if not ex["exam_date_d"]:
+        return ""
+    d = (ex["exam_date_d"] - today()).days
+    return "Esame oggi!" if d == 0 else (f"Esame tra {d} giorni" if d > 0 else "Esame passato")
+
+
+def page_today(ex):
+    head("Oggi", f"{WEEKDAYS[today().weekday()]} {today().day} {MONTHS[today().month - 1]} · {ex['name']}")
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    q = db.queue(con, ex["id"], ex["options"])
+    if q.get("riposo"):
+        st.info(":material/bedtime: Oggi è un giorno di riposo nel tuo calendario: niente ripassi né argomenti nuovi. "
+                "Se vuoi comunque studiare, usa lo studio personalizzato qui sotto.")
+    elif q.get("ridotto"):
+        f = agenda.factor(today(), ex["options"])
+        st.info(f":material/partly_cloudy_day: Giorno ridotto: carico di ripetizioni al {f * 100:.0f}% "
+                f"(fino a {max(1, round(int(ex['options']['max_ripassi_al_giorno']) * f))} ripassi).")
+    items = q["ripassi"] + q["nuovi"]
+    if not items:
+        st.success("Hai finito per oggi. Se vuoi, studia in anticipo qui sotto.")
+    else:
+        mins = sum(planner.review_minutes(c["text"]) for c in q["ripassi"]) + sum(planner.est_minutes(c["text"]) for c in q["nuovi"])
+        load = planner.fmt_page_load(sum(planner.page_count(c) for c in q["nuovi"]), sum(planner.page_count(c) for c in q["ripassi"]))
+        with st.container(key="hero"):
+            a, b = st.columns([3, 1.2], vertical_alignment="center")
+            a.markdown(f"### Si comincia da {items[0]['title']}\n{load}, circa {fmt_min(mins)}.")
+            if b.button("Inizia la sessione", type="primary", icon=":material/play_arrow:", width="stretch"):
+                goto("Ripeti", chapter_id=items[0]["id"])
+    left = (ex["exam_date_d"] - today()).days if ex["exam_date_d"] else None
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Ripassi", len(q["ripassi"]))
+    c2.metric("Argomenti nuovi", len(q["nuovi"]))
+    c3.metric("All'esame", "—" if left is None else "oggi" if left == 0 else "passato" if left < 0 else
+              f"{left} {'giorno' if left == 1 else 'giorni'}")
+    today_extras(ex)
+    if q["ripassi_oltre_limite"]:
+        st.warning(f"Altri {q['ripassi_oltre_limite']} ripassi scaduti oltre il limite giornaliero (modificabile in «Opzioni»).")
+    if items:
+        st.subheader("In programma")
+    for c in items:
+        new = c["due"] is None
+        with st.container(border=True, key=f"riga{c['id']}"):
+            a, b = st.columns([6, 1], vertical_alignment="center")
+            tags = [":blue-badge[nuovo]" if new else ":violet-badge[ripasso]"]
+            tags += [{"alta": ":red-badge[priorità alta]", "bassa": ":gray-badge[priorità bassa]"}.get(c["priority"], "")]
+            info = [f"{c['pages']:.1f}".removesuffix(".0").replace(".", ",") + " pag."] if c.get("pages") else []
+            info += [f"ultimo punteggio {c['last_score']:.0f}/100"] if not new and c["last_score"] is not None else []
+            info += [c["note"]] if new and c["note"] else []
+            a.markdown(f"**{c['title']}**  \n{' '.join(t for t in tags if t)} :small[{' · '.join(info)}]")
+            if b.button("Apri", key=f"open{c['id']}", width="stretch"):
+                goto("Ripeti", chapter_id=c["id"])
+    with st.expander("Studio personalizzato (come in Anki): ripeti un argomento qualsiasi in anticipo"):
+        chs = db.chapters(con, ex["id"])
+        if chs:
+            by = {c["id"]: c for c in chs}
+            cid = st.selectbox("Argomento", list(by), format_func=lambda i: by[i]["title"])
+            if st.button("Ripeti questo"):
+                goto("Ripeti", chapter_id=cid)
+
+
+def page_repeat(ex):
+    head("Ripeti")
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    chs = db.chapters(con, ex["id"])
+    if not chs:
+        st.info("Nessun argomento.")
+        return
+    by = {c["id"]: c for c in chs}
+    ids = list(by)
+    cur = st.session_state.get("chapter_id")
+    cid = st.selectbox("Argomento", ids, index=ids.index(cur) if cur in ids else 0,
+                       format_func=lambda i: by[i]["title"])
+    st.session_state["chapter_id"] = cid
+    ch = by[cid]
+    new = ch["due"] is None
+    info = ":material/radio_button_unchecked: Nuovo argomento: studialo, poi chiudi la sbobina e ripeti come all'orale." if new else \
+        f":material/replay: Ripasso · ripetuto {ch['reps']} volte · ultimo punteggio {ch['last_score'] or 0:.0f}/100 · in programma {fmt_date(ch['due'])}"
+    if n := asked.counts(con, ex["id"]).get(cid):
+        info += f" · :material/help: chiesto all'esame {n} {'volta' if n == 1 else 'volte'}"
+    a1, a2 = st.columns([6, 1])
+    a1.caption(info)
+    if a2.button(":material/info: Info", key="info_rep"):
+        card_info_dialog(cid)
+    hide = ex["options"]["nascondi_sbobina_nei_ripassi"] and not new
+    with st.expander(":material/description: Sbobina" + (" (chiudila prima di registrare!)" if new else ""), expanded=new and not st.session_state.get("pending")):
+        if not hide or st.checkbox("Mostra comunque", key=f"show{cid}"):
+            with st.container(height=440, key="sbobina"):
+                st.write(ch["text"])
+        else:
+            st.caption("Nascosta nei ripassi: prova prima a ripetere.")
+
+    pend = st.session_state.get("pending")
+    if pend and pend["cid"] == cid:
+        show_result(pend["ev"], pend["m"], pend["ann"])
+        professor_questions(ex, ch, pend["ev"], pend["session_id"])
+        st.subheader("Come è andata?")
+        rating_buttons(ex, ch, pend["suggested"], pend["session_id"], pend["ev"]["totale"], key=f"r{cid}")
+        return
+
+    with st.container(key="registra"):
+        st.markdown(f"### Mi parli di: {ch['title']}")
+        audio = audio_answer(cid, "Premi il microfono, esponi l'argomento, poi premi stop")
+        go = st.button("Analizza la ripetizione", type="primary", disabled=not audio)
+    c2, c3, _ = st.columns([1.2, 1, 2])
+    if c2.button(":material/skip_next: Rimanda a domani", help="Come 'Nascondi' in Anki"):
+        db.update_chapter(con, cid, buried_until=(today() + timedelta(days=1)).isoformat())
+        nxt = next_in_queue(ex)
+        goto("Ripeti", chapter_id=nxt["id"]) if nxt else goto("Oggi")
+    if c3.button(":material/pause: Sospendi"):
+        db.update_chapter(con, cid, suspended=1)
+        goto("Oggi")
+    with st.expander("Valuta senza registrare"):
+        st.caption("Se hai ripetuto senza registrare, valuta tu come in Anki.")
+        rating_buttons(ex, ch, None, None, None, key=f"m{cid}")
+    if not go:
+        return
+
+    path = save_audio(audio, f"ch{cid}")
+    with st.status("Analisi in corso…", expanded=True) as status:
+        st.write("Trascrizione con Whisper (la prima volta scarica il modello)…")
+        tr = transcribe(path)
+        if not tr.words:
+            status.update(label="Nessun parlato riconosciuto", state="error")
+            return
+        m = fluency.compute(tr).to_dict()
+        ann = fluency.annotate(tr)
+        st.write(f"Il commissario (DeepSeek · {deepseek.current_model()}) sta valutando…")
+        try:
+            ev = evaluate.evaluate(ch["title"], ch["text"], ann, m, ex["profile"], ex["name"], RUBRIC,
+                                   notes=asked.notes(asked.listing(con, ex["id"], cid)))
+        except Exception as e:
+            status.update(label="Errore nella valutazione", state="error")
+            st.error(str(e))
+            st.text_area("Trascrizione", ann, height=200)
+            return
+        sid = db.add_session(con, cid, path, tr.to_dict(), ann, m, ev)
+        status.update(label="Valutazione completata", state="complete", expanded=False)
+    suggested = srs.suggested_rating(ev["totale"])
+    if ex["options"]["valutazione_automatica"]:
+        do_rate(ex, ch, suggested, sid, ev["totale"])
+    st.session_state["pending"] = {"cid": cid, "session_id": sid, "ev": ev, "m": m, "ann": ann, "suggested": suggested}
+    st.rerun()
+
+
+def page_plan(ex):
+    head("Piano di studio")
+    st.caption(countdown(ex))
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    if not ex["plan"]:
+        st.info("Nessun piano attivo: gli argomenti nuovi compaiono in «Oggi» in ordine, secondo il limite giornaliero. "
+                "Premi «Rigenera il piano da oggi» per crearne uno.")
+    plan = ex["plan"] or {}
+    if plan.get("strategia"):
+        st.info(plan["strategia"])
+    if plan.get("fasi"):
+        st.dataframe(pd.DataFrame(plan["fasi"]).rename(columns=str.capitalize), hide_index=True, width="stretch")
+    chs = db.chapters(con, ex["id"])
+    fc = pd.DataFrame(planner.forecast(chs, today(), ex["exam_date_d"], opts=ex["options"]))
+    if not fc.empty:
+        st.subheader("Carico previsto per giorno")
+        load_chart(fc)
+        day_table(fc.to_dict("records"))
+        st.caption("Barre: studio nuovo e ripassi già in programma per ogni giorno (passa sopra per pagine, tempo e argomenti). "
+                   "I ripassi futuri si aggiungono man mano che studi: per una previsione completa usa «Simulatore».")
+        n_new = sum(1 for c in chs if c["due"] is None and not c["suspended"])
+        if ex["options"].get("combinato") and multi.combined(con, today()):
+            st.info("Le date seguono il **piano combinato** con gli altri esami: il ritmo si regola in «Tutti gli esami».")
+        elif n_new and ex["exam_date_d"]:
+            pace_feedback(n_new, ex["exam_date_d"], ex["options"],
+                          pages=sum(planner.page_count(c) for c in chs if c["due"] is None and not c["suspended"]))
+    st.subheader("Argomenti")
+    cnt = asked.counts(con, ex["id"])
+    df = pd.DataFrame([{"id": c["id"], "Argomento": c["title"], "Pagine": c.get("pages"), "Priorità": c["priority"],
+                        **({"Chiesto": cnt.get(c["id"], 0)} if cnt else {}),
+                        "Studio iniziale": date.fromisoformat(c["planned_date"]) if c["planned_date"] else None,
+                        "Prossimo ripasso": fmt_date(c["due"], "non ancora studiato"),
+                        "Nota": c["note"]} for c in chs])
+    if df.empty:
+        return
+    ed = st.data_editor(df, hide_index=True, width="stretch", disabled=["id", "Argomento", "Pagine", "Chiesto", "Prossimo ripasso"],
+                        column_config={"id": None, "Chiesto": st.column_config.NumberColumn(help="Volte chiesto all'esame, da «Domande d'esame»"),
+                                       "Priorità": st.column_config.SelectboxColumn(options=["alta", "media", "bassa"]),
+                                       "Studio iniziale": st.column_config.DateColumn(format="DD/MM/YYYY")})
+    c1, c2 = st.columns(2)
+    if c1.button("Salva modifiche al piano"):
+        for _, r in ed.iterrows():
+            d = r["Studio iniziale"]
+            db.update_chapter(con, int(r["id"]), priority=r["Priorità"], note=r["Nota"] or "",
+                              planned_date=pd.Timestamp(d).date().isoformat() if pd.notna(d) else None)
+        st.success("Piano aggiornato.")
+        st.rerun()
+    if c2.button(":material/refresh: Rigenera il piano da oggi", help="Ripianifica solo gli argomenti non ancora studiati"):
+        with st.spinner("Ripianifico…"):
+            build_plan(ex["id"], has_key())
+        st.rerun()
+    plan_hints_editor(ex)
+    plan_management(ex)
+
+
+def plan_management(ex):
+    with st.expander(":material/delete: Cancella il piano"):
+        choice = st.radio("Cosa vuoi cancellare?", [
+            "Solo il piano (date, priorità, note): argomenti e ripassi restano",
+            "Piano e progressi: azzera ripassi e storico delle ripetizioni, restano gli argomenti",
+            "Tutto l'esame: argomenti, piano, ripassi e storico",
+        ], key="del_choice")
+        sure = st.checkbox("Confermo, l'operazione non si può annullare", key="del_sure")
+        if st.button("Cancella", type="primary", disabled=not sure, key="del_go"):
+            if choice.startswith("Solo"):
+                db.clear_plan(con, ex["id"])
+                st.session_state["last_done"] = "Piano cancellato. Puoi crearne uno nuovo con «Rigenera il piano»."
+                goto("Piano")
+            elif choice.startswith("Piano"):
+                db.clear_plan(con, ex["id"], reset_progress=True)
+                st.session_state.pop("pending", None)
+                st.session_state["last_done"] = "Piano e progressi azzerati."
+                goto("Piano")
+            else:
+                db.delete_exam(con, ex["id"])
+                st.session_state.pop("exam_id", None)
+                st.session_state.pop("pending", None)
+                goto("Nuovo esame")
+
+
+def load_chart(fc: pd.DataFrame):
+    """Barre nuovi/ripassi per giorno, in pagine, tempo o argomenti."""
+    import altair as alt
+    how = st.radio("Mostra", ["Pagine", "Tempo", "Argomenti"], horizontal=True, key="pl_load", label_visibility="collapsed")
+    new, rev, title = {"Pagine": ("p_nuove", "p_ripasso", "pagine"), "Tempo": ("nuovi", "ripassi", "minuti"),
+                       "Argomenti": ("n_nuovi", "n_ripassi", "argomenti")}[how]
+    fc = fc.assign(giorno=pd.to_datetime(fc["giorno"]), y0=fc[new], y1=fc[rev],
+                   carico_pagine=[planner.fmt_page_load(a, b) for a, b in zip(fc["p_nuove"], fc["p_ripasso"])],
+                   carico_tempo=[fmt_min(m) for m in fc["minuti"]],
+                   carico_argomenti=[f"{a} nuovi, {b} ripassi" for a, b in zip(fc["n_nuovi"], fc["n_ripassi"])])
+    tips = ["carico_pagine", "carico_tempo", "carico_argomenti"]
+    long = fc.melt(id_vars=["giorno", "livello", *tips], value_vars=["y0", "y1"], var_name="tipo", value_name="valore")
+    long["tipo"] = long["tipo"].map({"y0": "nuovi", "y1": "ripassi"})
+    bars = alt.Chart(long).mark_bar().encode(
+        x=alt.X("yearmonthdate(giorno):T", title=None, axis=alt.Axis(format="%d/%m")), y=alt.Y("sum(valore):Q", title=f"{title} al giorno"),
+        color=alt.Color("tipo:N", title=None),
+        tooltip=[alt.Tooltip("giorno:T", format="%d/%m"), alt.Tooltip("carico_pagine:N", title="pagine"),
+                 alt.Tooltip("carico_tempo:N", title="tempo"), alt.Tooltip("carico_argomenti:N", title="argomenti"), "livello:N"])
+    st.altair_chart(bars.properties(height=260), width="stretch")
+
+
+def day_table(rows: list[dict]):
+    """Il carico previsto giorno per giorno, in cifre (solo i giorni con qualcosa da fare)."""
+    rows = [r for r in rows if r["minuti"]]
+    if not rows:
+        return
+    with st.expander("Vedi giorno per giorno"):
+        st.dataframe(pd.DataFrame([{
+            "Giorno": f"{agenda.WEEKDAYS[r['giorno'].weekday()][:3]} {r['giorno'].strftime('%d/%m')}",
+            "Pagine": round(r["pagine"], 1), "di cui nuove": round(r["p_nuove"], 1), "di ripasso": round(r["p_ripasso"], 1),
+            "Tempo": fmt_min(r["minuti"]), "Argomenti nuovi": r["n_nuovi"], "Ripassi": r["n_ripassi"]} for r in rows]),
+            hide_index=True, width="stretch")
+
+
+def page_topics(ex):
+    head("Argomenti")
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    chs = db.chapters(con, ex["id"])
+    with st.expander(":material/add: Aggiungi sbobine a questo esame"):
+        files = st.file_uploader("File", type=["pdf", "docx", "txt", "md"], accept_multiple_files=True, key="addf")
+        c1, c2 = st.columns(2)
+        ai_go = c1.button("Aggiungi (indice con DeepSeek)", type="primary", disabled=not (files and has_key()))
+        local_go = c2.button("Aggiungi senza DeepSeek", disabled=not files)
+        if ai_go or local_go:
+            new = []
+            try:
+                with st.spinner("DeepSeek legge le sbobine e crea l'indice dei capitoli…" if ai_go else "Divido…"):
+                    pmap = {}
+                    for f in files:
+                        text, pmap[f.name], _ = text_extract.extract_with_pages(f.name, f.getvalue())
+                        new += planner.build_index(f.name, text) if ai_go else planner.local_index(f.name, text)
+                    if ai_go:
+                        new = planner.group_index(new, reference=ex["options"].get("indice_riferimento", ""),
+                                                  hints=ex["options"].get("indicazioni_indice", ""))
+                    new = planner.assign_pages(new, pmap)
+            except planner.IndexError_ as err:
+                st.error(f"Non ho aggiunto nulla: {err}")
+            else:
+                n = len(chs)
+                for c in [c for c in new if c.get("incl", True)]:
+                    db.add_chapter(con, ex["id"], chapter_title(c), c["testo"], n, c.get("pagine"), c.get("pag_da"),
+                                   c.get("pag_a"))
+                    n += 1
+                build_plan(ex["id"], has_key())
+                st.session_state["last_done"] = f"Aggiunti {len(new)} capitoli."
+                st.rerun()
+    c1, c2 = st.columns([2, 1.6], vertical_alignment="bottom")
+    find = c1.text_input("Cerca", placeholder="Cerca un argomento", icon=":material/search:", label_visibility="collapsed", key="tp_find")
+    kinds = {"Nuovi": lambda c: c["due"] is None and not c["suspended"], "In ripasso": lambda c: c["due"] and not c["suspended"],
+             "Sospesi": lambda c: c["suspended"]}
+    kind = c2.segmented_control("Stato", list(kinds), label_visibility="collapsed", key="tp_kind")
+    subjects = list(oral.by_subject(chs))
+    subj = st.pills("Materia", subjects, format_func=lambda m: m or "Altri argomenti", label_visibility="collapsed",
+                    key=f"tp_subj{ex['id']}") if len(subjects) > 1 else None
+    shown = [c for c in chs if find.strip().lower() in c["title"].lower() and (not kind or kinds[kind](c))
+             and (subj is None or oral.subject_of(c["title"]) == subj)]
+    st.caption(f"{len(shown)} argomenti su {len(chs)}" if len(shown) != len(chs) else f"{len(chs)} argomenti")
+    for c in shown:
+        state = ":material/pause:" if c["suspended"] else (":material/radio_button_unchecked:" if c["due"] is None else ":material/replay:")
+        r = srs.retrievability(c["card_json"], today(), ex["options"])
+        extra = f" · ricordo stimato {r * 100:.0f}%" if r is not None else ""
+        pg = " · " + f"{c['pages']:.1f}".removesuffix(".0").replace(".", ",") + " pag." if c.get("pages") else ""
+        with st.expander(f"{state} {c['title']}{pg} — {fmt_date(c['due'], 'nuovo')}{extra}"):
+            t = st.text_input("Titolo", c["title"], key=f"t{c['id']}")
+            body = st.text_area("Testo", c["text"], height=180, key=f"b{c['id']}")
+            st.caption(f"{page_label(c)}{planner.words(c['text'])} parole · ripetuto {c['reps']} volte · "
+                       f"dimenticato {c['lapses']} volte")
+            cols = st.columns(6)
+            if cols[5].button(":material/info: Info", key=f"i{c['id']}"):
+                card_info_dialog(c["id"])
+            if cols[0].button("Salva", key=f"s{c['id']}"):
+                db.update_chapter(con, c["id"], title=t, text=body)
+                st.rerun()
+            if cols[1].button("Riattiva" if c["suspended"] else "Sospendi", key=f"p{c['id']}"):
+                db.update_chapter(con, c["id"], suspended=0 if c["suspended"] else 1)
+                st.rerun()
+            if cols[2].button("Dimentica", key=f"f{c['id']}", help="Torna argomento nuovo"):
+                db.reset_chapter(con, c["id"])
+                st.rerun()
+            if cols[3].button("Ripeti ora", key=f"g{c['id']}"):
+                goto("Ripeti", chapter_id=c["id"])
+            if cols[4].button("Elimina", key=f"d{c['id']}"):
+                db.delete_chapter(con, c["id"])
+                st.rerun()
+            if c["card_json"]:
+                nd = st.date_input("Sposta il prossimo ripasso a", value=None, key=f"dd{c['id']}", format="DD/MM/YYYY")
+                if nd and st.button("Imposta data", key=f"sd{c['id']}"):
+                    db.update_chapter(con, c["id"], due=nd.isoformat())
+                    st.rerun()
+
+
+def page_stats(ex):
+    head("Statistiche")
+    chs = db.chapters(con, ex["id"])
+    ss = db.sessions(con, exam_id=ex["id"])
+    c1, c2, c3, c4 = st.columns(4)
+    studied = [c for c in chs if c["due"]]
+    c1.metric("Argomenti studiati", f"{len(studied)}/{len(chs)}")
+    c2.metric("Ripetizioni registrate", len(ss))
+    voti = [s["voto"] for s in ss if s["voto"] is not None]
+    c3.metric("Voto medio", f"{sum(voti) / len(voti):.1f}/30" if voti else "—")
+    rs = [srs.retrievability(c["card_json"], today(), ex["options"]) for c in studied]
+    rs = [r for r in rs if r is not None]
+    c4.metric("Ricordo medio stimato oggi", f"{sum(rs) / len(rs) * 100:.0f}%" if rs else "—")
+    if not ss:
+        st.info("I grafici compaiono dopo la prima ripetizione registrata.")
+        return
+    df = pd.DataFrame([{"data": pd.to_datetime(s["created_at"]), "Voto /30": s["voto"], "Fluenza /100": s["fluency_local"],
+                        "Argomento": s["title"]} for s in ss])
+    st.subheader("Andamento dei voti")
+    st.line_chart(df, x="data", y="Voto /30", height=220)
+    st.subheader("Argomenti più deboli")
+    last = df.sort_values("data").groupby("Argomento").tail(1).sort_values("Voto /30").head(10)
+    st.dataframe(last[["Argomento", "Voto /30", "Fluenza /100"]], hide_index=True, width="stretch")
+    st.subheader("Storico delle ripetizioni")
+    by = {c["id"]: c for c in chs}
+    with_sessions = [c["id"] for c in chs if any(s["chapter_id"] == c["id"] for s in ss)]
+    cid = st.selectbox("Argomento", with_sessions, format_func=lambda i: by[i]["title"])
+    for s in reversed(db.sessions(con, cid)):
+        ev = json.loads(s["evaluation_json"])
+        lbl = evaluate.voto_str(ev["esito"]) if ev.get("esito") else f"{s['total']:.0f}/100"
+        rt = f" · {srs.RATINGS.get(s['rating'], '')}" if s["rating"] else ""
+        with st.expander(f"{s['created_at'][:16].replace('T', ' ')} — {lbl}{rt}"):
+            if s["audio_path"]:
+                try:
+                    st.audio(s["audio_path"])
+                except Exception:
+                    pass
+            show_result(ev, json.loads(s["metrics_json"]), s["annotated"])
+            professor_questions(ex, by[cid], ev, s["id"])
+
+
+def page_options(ex):
+    head("Opzioni dell'esame")
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    o = dict(ex["options"])
+    with st.form("opts"):
+        t1, t2, t3 = st.tabs(["Esame e limiti", "Settimana e tempo", "Algoritmo e sessione"])
+        with t1:
+            st.subheader("Esame")
+            name = st.text_input("Nome", ex["name"])
+            c1, c2 = st.columns(2)
+            ed = c1.date_input("Data dell'esame", ex["exam_date_d"], format="DD/MM/YYYY")
+            prof = c2.selectbox("Griglia", list(PROFILES), index=list(PROFILES).index(ex["profile"]), format_func=PROFILES.get)
+            st.subheader("Limiti giornalieri (come le opzioni del mazzo in Anki)")
+            c1, c2 = st.columns(2)
+            o["nuovi_al_giorno"] = c1.number_input("Argomenti nuovi al giorno", 1, 50, int(o["nuovi_al_giorno"]),
+                                                   help="Il piano introduce questo numero di argomenti in un giorno normale.")
+            o["max_ripassi_al_giorno"] = c2.number_input("Ripassi massimi al giorno", 1, 200, int(o["max_ripassi_al_giorno"]))
+        with t2:
+            st.subheader("Carico di ripetizioni per giorno della settimana")
+            st.caption("Come gli *Easy Days* di Anki: un cursore per ogni giorno. Dopo il salvataggio il piano si riadatta.")
+            o["livelli_settimana"] = weekday_sliders(agenda.weekday_levels(o), int(o["nuovi_al_giorno"]),
+                                                     int(o["max_ripassi_al_giorno"]), float(o.get("fattore_ridotto", 0.5)), key="wl")
+            o["fattore_ridotto"] = st.slider("Un giorno ridotto vale (frazione del carico normale)", 0.1, 0.9,
+                                             float(o.get("fattore_ridotto", 0.5)), 0.05, format="%.2f")
+            st.subheader("Tempo di studio (facoltativo)")
+            c1, c2 = st.columns(2)
+            o["minuti_al_giorno"] = c1.number_input("Minuti di studio in un giorno normale", 15, 900, int(o["minuti_al_giorno"]),
+                                                    step=15, help="Usato per le stime di tempo e, se attivi l'opzione, per il piano.")
+            o["limita_per_tempo"] = c2.checkbox("Il piano rispetta anche il tempo", bool(o.get("limita_per_tempo", False)),
+                                                help="Oltre al numero di argomenti, non supera circa metà dei minuti del giorno "
+                                                     "con gli argomenti nuovi (il resto va ai ripassi).")
+        with t3:
+            st.subheader("Algoritmo FSRS")
+            c1, c2 = st.columns(2)
+            o["ritenzione_desiderata"] = c1.slider("Ritenzione desiderata", 0.70, 0.97, float(o["ritenzione_desiderata"]), 0.01,
+                                                   help="Probabilità di ricordare l'argomento al ripasso. Più alta = ripassi più frequenti.")
+            o["intervallo_massimo"] = c2.number_input("Intervallo massimo (giorni)", 7, 3650, int(o["intervallo_massimo"]))
+            o["fuzz"] = st.checkbox("Variazione casuale degli intervalli (fuzz)", o["fuzz"])
+            st.subheader("Sessione")
+            o["valutazione_automatica"] = st.checkbox("Applica automaticamente il tasto suggerito dal voto", o["valutazione_automatica"])
+            o["nascondi_sbobina_nei_ripassi"] = st.checkbox("Nascondi la sbobina nei ripassi", o["nascondi_sbobina_nei_ripassi"])
+        if st.form_submit_button("Salva", type="primary"):
+            db.update_exam(con, ex["id"], name=name, exam_date=ed, profile=prof, options=o)
+            save_and_adapt(ex["id"], "opzioni modificate")
+    calendar_editor(ex)
+    with st.expander("Griglia di valutazione in uso"):
+        p = evaluate.profile(RUBRIC, ex["profile"])
+        st.markdown(f"**{p['nome']}** — scaletta attesa: {p['scaletta_attesa']}")
+        st.dataframe(pd.DataFrame([{"Criterio": c["nome"], "Peso": c["peso"], "Descrizione": c["descrizione"]}
+                                   for c in p["criteri"]]), hide_index=True, width="stretch")
+        st.dataframe(pd.DataFrame(RUBRIC["voto"]["fasce"]).rename(columns={"da": "Da", "a": "A", "giudizio": "Giudizio",
+                                                                          "descrizione": "Descrizione"}), hide_index=True, width="stretch")
+        st.caption("Per modificare criteri, pesi, ancore e regole del voto apri rubric.json.")
+    plan_management(ex)
+
+
+def exam_estimates(ex) -> dict:
+    """Costo stimato per preparare l'esame selezionato con ciascun modello."""
+    if not ex:
+        return {}
+    chs = db.chapters(con, ex["id"])
+    if not chs:
+        return {}
+    tok = estimate.exam_tokens(chs, ex["exam_date_d"], ex["options"])
+    pr = usage.prices()
+    return {"tokens": tok, "costi": {m: estimate.exam_cost(tok, m, pr) for m in pr}}
+
+
+def fmt_cost(c) -> str:
+    return f"≈ ${c[0]:.2f}–{c[1]:.2f}" if c else "prezzo n.d."
+
+
+def save_and_adapt(eid: int, reason: str):
+    r = adapt.adapt(con, eid, today(), reason)
+    st.session_state["last_done"] = (f"Salvato. Piano riadattato: {r['nuovi_spostati']} argomenti nuovi e "
+                                     f"{r['ripassi_spostati']} ripassi spostati secondo il calendario.")
+    st.rerun()
+
+
+def calendar_editor(ex):
+    o = dict(ex["options"])
+    special = dict(o.get("giorni_speciali") or {})
+    st.subheader("Giorni speciali")
+    st.caption("Date precise in cui sai già che studierai meno o per niente (festività, viaggi, tirocinio, altri esami). "
+               "Prevalgono sul giorno della settimana. Ogni modifica riadatta subito piano e ripassi.")
+    wl = agenda.weekday_levels(o)
+    base = lambda d: wl.get(d.weekday(), "normale")
+    hol_all = agenda.italian_holidays(today(), ex["exam_date_d"] or today() + timedelta(days=60))
+    if iso := calendar_picker(today(), ex["exam_date_d"], base, special, key="opcal", holidays=hol_all):
+        new = cycle_override(special, iso, base(date.fromisoformat(iso)))
+        db.update_exam(con, ex["id"], options=dict(o, giorni_speciali=dict(sorted(new.items()))))
+        save_and_adapt(ex["id"], "calendario")
+    st.markdown("**Oppure aggiungi un intervallo**")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    rng = c1.date_input("Giorno o intervallo", value=(), format="DD/MM/YYYY", key="sp_range")
+    lv = c2.selectbox("Livello", ["riposo", "ridotto", "normale"], key="sp_lv")
+    if c3.button("Aggiungi", disabled=not rng):
+        d0 = rng[0]
+        d1 = rng[1] if len(rng) > 1 else rng[0]
+        for i in range((d1 - d0).days + 1):
+            special[(d0 + timedelta(days=i)).isoformat()] = lv
+        db.update_exam(con, ex["id"], options=dict(o, giorni_speciali=dict(sorted(special.items()))))
+        save_and_adapt(ex["id"], "giorni speciali")
+    if ex["exam_date_d"] and st.button(":material/add: Aggiungi le festività italiane fino all'esame (riposo)"):
+        for d in agenda.italian_holidays(today(), ex["exam_date_d"]):
+            special.setdefault(d, "riposo")
+        db.update_exam(con, ex["id"], options=dict(o, giorni_speciali=dict(sorted(special.items()))))
+        save_and_adapt(ex["id"], "festività")
+    if special:
+        hol = agenda.italian_holidays(min(date.fromisoformat(d) for d in special),
+                                      max(date.fromisoformat(d) for d in special))
+        df = pd.DataFrame([{"Data": date.fromisoformat(d), "Giorno": WEEKDAYS[date.fromisoformat(d).weekday()],
+                            "Livello": v, "Festività": hol.get(d, ""), "Elimina": False} for d, v in special.items()])
+        ed = st.data_editor(df, hide_index=True, width="stretch", key="sp_ed", disabled=["Data", "Giorno", "Festività"],
+                            column_config={"Data": st.column_config.DateColumn(format="DD/MM/YYYY"),
+                                           "Livello": st.column_config.SelectboxColumn(options=list(agenda.LEVELS))})
+        if st.button("Salva giorni speciali"):
+            new = {r["Data"].isoformat() if hasattr(r["Data"], "isoformat") else str(r["Data"])[:10]: r["Livello"]
+                   for _, r in ed.iterrows() if not r["Elimina"]}
+            db.update_exam(con, ex["id"], options=dict(o, giorni_speciali=dict(sorted(new.items()))))
+            save_and_adapt(ex["id"], "giorni speciali")
+
+
+def page_deepseek(ex=None):
+    head("Modello e aggiornamenti DeepSeek")
+    cm = deepseek.current_model()
+    est = exam_estimates(ex)
+    costs = est.get("costi", {})
+    st.subheader("Modello in uso")
+    options = list(deepseek.KNOWN_MODELS)
+    for m in st.session_state.get("api_models", []):
+        if m not in options:
+            options.append(m)
+    if cm not in options:
+        options.append(cm)
+    sel = st.selectbox("Modello per valutazioni, divisione in argomenti e piano di studio", options,
+                       index=options.index(cm), key="model_sel",
+                       format_func=lambda m: f"{m} — {deepseek.KNOWN_MODELS.get(m, 'disponibile per la tua chiave')}"
+                       + (f" · esame intero {fmt_cost(costs.get(m) or estimate.exam_cost(est['tokens'], m))}" if est else ""))
+    c1, c2, c3 = st.columns(3)
+    if c1.button("Usa questo modello", type="primary", disabled=sel == cm):
+        deepseek.set_model(sel)
+        st.session_state.pop("model_check", None)
+        st.rerun()
+    if c2.button("Verifica quale modello risponde", disabled=not has_key()):
+        try:
+            st.session_state["model_check"] = deepseek.check_model()
+        except Exception as e:
+            st.session_state["model_check"] = f"errore: {e}"
+    if c3.button("Elenca i modelli della mia chiave", disabled=not has_key()):
+        try:
+            st.session_state["api_models"] = deepseek.list_api_models()
+        except Exception as e:
+            st.error(f"Impossibile leggere l'elenco: {e}")
+        st.rerun()
+    if mc := st.session_state.get("model_check"):
+        if deepseek.is_v41_flash(mc):
+            st.success(f"L'API risponde con `{mc}`: è DeepSeek V4.1 Flash.")
+        else:
+            st.warning(f"L'API risponde con `{mc}`.")
+    if st.session_state.get("api_models"):
+        st.caption("Modelli disponibili per la tua chiave: " + ", ".join(f"`{m}`" for m in st.session_state["api_models"]))
+    st.caption("`deepseek-flash` punta sempre all'ultimo aggiornamento di V4.1 Flash (oggi 1214): DeepSeek "
+               "non offre nomi per bloccare una versione datata, quindi ricevi gli aggiornamenti automaticamente. "
+               "Ogni valutazione salva il modello che ha risposto.")
+
+    st.subheader(f"Costo stimato per preparare l'esame" + (f" «{ex['name']}»" if ex else ""))
+    if not est:
+        st.caption("Crea un esame con le sbobine per vedere la stima.")
+    else:
+        t = est["tokens"]
+        rows_ = []
+        for m in dict.fromkeys(list(deepseek.KNOWN_MODELS) + list(costs)):
+            c = costs.get(m) or estimate.exam_cost(t, m)
+            rows_.append({"Modello": m, "Descrizione": deepseek.KNOWN_MODELS.get(m, ""),
+                          "Fuori punta $": round(c[0], 2) if c else None, "Di punta $": round(c[1], 2) if c else None,
+                          "In uso": m == cm})
+        st.dataframe(pd.DataFrame(rows_), hide_index=True, width="stretch",
+                     column_config={"In uso": st.column_config.CheckboxColumn()})
+        st.caption(
+            f"Circa {t['valutazioni']} valutazioni fino all'esame (prima ripetizione + ripassi FSRS + 20% di margine), "
+            f"{(t['cache_hit'] + t['cache_miss']) / 1e6:.2f} M token di input e {t['output'] / 1e6:.2f} M di output"
+            + (" (output calibrato sulle tue valutazioni reali)" if t["output_misurato"] else "") + ". "
+            "Prezzi dal listino ufficiale https://api-docs.deepseek.com/quick_start/pricing (modificabili in «Consumo token»). "
+            "Fuori punta costa la metà: in Italia d'inverno la punta è lun-ven 02-05 e 07-11.")
+
+    st.subheader("Release dei modelli")
+    st.dataframe(pd.DataFrame(updates.RELEASES).rename(columns={"data": "Data", "titolo": "Release", "modello": "Nome API",
+                                                                "nota": "Novità"}), hide_index=True, width="stretch")
+    st.subheader("Changelog ufficiale")
+    if st.button(":material/refresh: Controlla aggiornamenti sul sito DeepSeek"):
+        try:
+            updates.fetch_changelog()
+        except Exception as e:
+            st.error(str(e))
+    cl = updates.cached_changelog()
+    if cl:
+        st.caption(f"Scaricato il {cl['scaricato'].replace('T', ' alle ')} da {cl['fonte']}")
+        with st.container(height=450):
+            st.markdown(cl["testo"])
+    else:
+        st.caption(f"Premi il pulsante per scaricare l'ultima versione di {updates.CHANGELOG_URL}")
+
+
+def page_tokens():
+    head("Consumo token DeepSeek")
+    data = usage.rows()
+    if not data:
+        st.info("Nessuna chiamata a DeepSeek registrata finora.")
+    else:
+        df = pd.DataFrame(data)
+        df["ts"] = pd.to_datetime(df["ts"])
+        df["giorno"] = df["ts"].dt.date
+        df["totale"] = df["prompt_tokens"] + df["completion_tokens"]
+        now = pd.Timestamp.now()
+        periods = {"Oggi": df[df["giorno"] == now.date()], "Ultimi 7 giorni": df[df["ts"] >= now - pd.Timedelta(days=7)],
+                   "Ultimi 30 giorni": df[df["ts"] >= now - pd.Timedelta(days=30)], "Totale": df}
+        cols = st.columns(4)
+        for col, (lbl, d) in zip(cols, periods.items()):
+            c = d["cost_usd"].dropna().sum()
+            col.metric(lbl, f"{int(d['totale'].sum()):,} token".replace(",", "."), f"≈ ${c:.4f} · {len(d)} chiamate", delta_color="off")
+        st.subheader("Token al giorno")
+        daily = df.groupby("giorno")[["cache_hit_tokens", "cache_miss_tokens", "completion_tokens"]].sum().reset_index()
+        daily = daily.rename(columns={"cache_hit_tokens": "input (cache)", "cache_miss_tokens": "input", "completion_tokens": "output"})
+        daily["giorno"] = pd.to_datetime(daily["giorno"])
+        st.bar_chart(daily, x="giorno", y=["input", "input (cache)", "output"], height=240)
+        a, b = st.columns(2)
+        agg = {"chiamate": ("id", "count"), "token": ("totale", "sum"), "costo $": ("cost_usd", "sum")}
+        with a:
+            st.subheader("Per attività")
+            st.dataframe(df.groupby("purpose").agg(**agg).reset_index().rename(columns={"purpose": "Attività"}),
+                         hide_index=True, width="stretch")
+        with b:
+            st.subheader("Per modello")
+            st.dataframe(df.groupby("model").agg(**agg).reset_index().rename(columns={"model": "Modello"}),
+                         hide_index=True, width="stretch")
+        ev = df[df["purpose"] == "valutazione"]
+        if len(ev):
+            st.caption(f"Una valutazione costa in media {ev['totale'].mean():,.0f} token ≈ ${ev['cost_usd'].mean():.4f}.".replace(",", "."))
+        st.subheader("Ultime chiamate")
+        last = df.sort_values("ts", ascending=False).head(50)
+        st.dataframe(last[["ts", "purpose", "detail", "model", "prompt_tokens", "cache_hit_tokens", "completion_tokens",
+                           "reasoning_tokens", "peak", "cost_usd"]].rename(columns={
+            "ts": "Ora", "purpose": "Attività", "detail": "Dettaglio", "model": "Modello", "prompt_tokens": "Input",
+            "cache_hit_tokens": "di cui cache", "completion_tokens": "Output", "reasoning_tokens": "di cui ragionamento",
+            "peak": "Punta", "cost_usd": "Costo $"}), hide_index=True, width="stretch",
+            column_config={"Punta": st.column_config.CheckboxColumn(), "Costo $": st.column_config.NumberColumn(format="%.5f")})
+        with st.expander(":material/delete: Azzera il registro dei consumi"):
+            if st.checkbox("Confermo", key="clr_usage") and st.button("Azzera"):
+                usage.clear()
+                st.rerun()
+    with st.expander("Prezzi usati per la stima ($ per 1M token, tariffa di punta)"):
+        st.caption("Dal listino ufficiale DeepSeek di dicembre 2026. Fuori dalla fascia di punta (lun-ven 01-04 e 06-10 UTC, "
+                   "cioè 02-05 e 07-11 in Italia d'inverno) il costo è la metà. Il costo reale lo trovi su platform.deepseek.com.")
+        pr = usage.prices()
+        dfp = pd.DataFrame([{"Modello": k, **v} for k, v in pr.items()]).rename(
+            columns={"cache_hit": "Input (cache)", "cache_miss": "Input", "output": "Output"})
+        ed = st.data_editor(dfp, hide_index=True, num_rows="dynamic", width="stretch", key="prices_ed")
+        if st.button("Salva prezzi"):
+            usage.save_prices({r["Modello"]: {"cache_hit": float(r["Input (cache)"] or 0), "cache_miss": float(r["Input"] or 0),
+                                              "output": float(r["Output"] or 0)} for _, r in ed.iterrows() if r["Modello"]})
+            st.success("Prezzi salvati (valgono per le prossime chiamate).")
+
+
+# ================================================================ info argomento (come "Info carta" di Anki)
+def fmt_secs(s) -> str:
+    if not s:
+        return "—"
+    m = s / 60
+    return f"{m:.0f} min" if m >= 1 else f"{s:.0f} s"
+
+
+@st.dialog("Info argomento", width="large")
+def card_info_dialog(cid: int):
+    card_info(cid)
+
+
+def card_info(cid: int):
+    import altair as alt
+    ch = db.chapter(con, cid)
+    ex = db.exam(con, ch["exam_id"])
+    log = db.revlog(con, cid)
+    s = cardinfo.summary(ch, log, today())
+    st.markdown(f"### {ch['title']}")
+    c = st.columns(4)
+    c[0].metric("Stato", s["stato"])
+    c[1].metric("Prossimo ripasso", fmt_date(s["prossimo"]))
+    c[2].metric("Intervallo", srs.fmt_interval(s["intervallo"]) if s["intervallo"] is not None else "—")
+    c[3].metric("Ricordo stimato oggi", f"{s['ricordo'] * 100:.0f}%" if s["ricordo"] is not None else "—")
+    c = st.columns(4)
+    c[0].metric("Stabilità", f"{s['stabilita']:.1f} g" if s["stabilita"] else "—",
+                help="Giorni dopo cui la probabilità di ricordo scende al 90% (FSRS)")
+    c[1].metric("Difficoltà", f"{s['difficolta']:.0f}%" if s["difficolta"] is not None else "—")
+    c[2].metric("Review", s["review"])
+    c[3].metric("Dimenticato", s["dimenticato"])
+    c = st.columns(4)
+    c[0].metric("Voto medio", f"{s['voto_medio']:.1f}/30" if s["voto_medio"] else "—")
+    c[1].metric("Tempo medio", fmt_secs(s["tempo_medio_s"]))
+    c[2].metric("Tempo totale", fmt_secs(s["tempo_totale_s"]))
+    c[3].metric("Studio iniziale previsto", fmt_date(ch["planned_date"]))
+    st.caption(f"Aggiunto il {fmt_date(s['aggiunto'])} · prima review {fmt_date(s['prima_review'])} · "
+               f"ultima review {fmt_date(s['ultima_review'])} · {page_label(ch)}{planner.words(ch['text'])} parole")
+    if not log:
+        st.info("Nessuna review ancora: la curva di memoria compare dopo la prima ripetizione valutata.")
+        return
+    until = None
+    if ex["exam_date_d"]:
+        until = max(ex["exam_date_d"], today())
+    curve = pd.DataFrame(cardinfo.memory_curve(log, today(), until))
+    if not curve.empty:
+        st.markdown("**Curva di memoria** (probabilità di ricordare l'argomento nel tempo)")
+        curve["giorno"] = pd.to_datetime(curve["giorno"])
+        line = alt.Chart(curve).mark_line().encode(
+            x=alt.X("giorno:T", title=None), y=alt.Y("ricordo:Q", title="ricordo %", scale=alt.Scale(domain=[0, 100])),
+            detail="tratto:N", tooltip=[alt.Tooltip("giorno:T"), alt.Tooltip("ricordo:Q", format=".0f")])
+        pts = pd.DataFrame([{"giorno": pd.Timestamp(r["day"]), "tasto": srs.RATINGS[r["rating"]],
+                             "ricordo": (r["retrievability"] or 1) * 100, "voto": r["voto"]} for r in log])
+        dots = alt.Chart(pts).mark_point(filled=True, size=90).encode(
+            x="giorno:T", y="ricordo:Q", color=alt.Color("tasto:N", title="Tasto",
+                                                       scale=alt.Scale(domain=list(srs.RATINGS.values()),
+                                                                       range=["#d62728", "#ff7f0e", "#2ca02c", "#1f77b4"])),
+            tooltip=["giorno:T", "tasto:N", alt.Tooltip("ricordo:Q", title="ricordo prima della review", format=".0f"), "voto:Q"])
+        rules = [{"giorno": pd.Timestamp(today()), "cosa": "oggi"}]
+        if ex["exam_date_d"]:
+            rules.append({"giorno": pd.Timestamp(ex["exam_date_d"]), "cosa": "esame"})
+        rl = alt.Chart(pd.DataFrame(rules)).mark_rule(strokeDash=[4, 3], color="gray").encode(x="giorno:T", tooltip=["cosa:N"])
+        ret = alt.Chart(pd.DataFrame([{"r": float(ex["options"]["ritenzione_desiderata"]) * 100}])).mark_rule(
+            color="lightgray").encode(y="r:Q")
+        st.altair_chart((line + dots + rl + ret).properties(height=260), width="stretch")
+        st.caption("Ogni review riporta il ricordo vicino al 100%; poi scende tanto più lentamente quanto più è alta la "
+                   "stabilità. Linea grigia orizzontale: ritenzione desiderata.")
+    voti = [r for r in log if r["voto"] is not None]
+    if voti:
+        st.markdown("**Voti delle ripetizioni**")
+        vd = pd.DataFrame([{"giorno": pd.Timestamp(r["day"]), "voto": r["voto"]} for r in voti])
+        st.altair_chart(alt.Chart(vd).mark_line(point=True).encode(
+            x=alt.X("giorno:T", title=None), y=alt.Y("voto:Q", scale=alt.Scale(domain=[0, 31]), title="/30")
+        ).properties(height=160), width="stretch")
+    st.markdown("**Tutte le review**")
+    st.dataframe(pd.DataFrame([{
+        "Data": fmt_date(r["day"]), "Tipo": r["kind"], "Tasto": srs.RATINGS[r["rating"]],
+        "Intervallo": srs.fmt_interval(r["scheduled_days"]) if r["scheduled_days"] is not None else "—",
+        "Stabilità": f"{r['stability']:.1f} g" if r["stability"] else "—",
+        "Difficoltà": f"{cardinfo.difficulty_pct(r['difficulty']):.0f}%" if r["difficulty"] else "—",
+        "Ricordo prima": f"{r['retrievability'] * 100:.0f}%" if r["retrievability"] is not None else "—",
+        "Voto": f"{r['voto']}/30" if r["voto"] is not None else "—",
+        "Punteggio": f"{r['score']:.0f}" if r["score"] is not None else "—",
+        "Durata": fmt_secs(r["duration_s"])} for r in reversed(log)]), hide_index=True, width="stretch")
+
+
+# ================================================================ simulatore FSRS (come in Anki)
+def sim_chart(df: pd.DataFrame, tip: pd.DataFrame, col: str, title: str):
+    """Curve delle simulazioni; ovunque si passi il cursore, linea verticale e riquadro del giorno più vicino (come Anki)."""
+    import altair as alt
+    tip = tip.assign(giorno=pd.to_datetime(tip["giorno"]))
+    # bande invisibili larghe un giorno: portano selezione e riquadro (con nearest=True Vega mostrerebbe «undefined»)
+    tip = tip.assign(da=tip["giorno"] - pd.Timedelta(hours=12), a=tip["giorno"] + pd.Timedelta(hours=12))
+    near = alt.selection_point(name=f"vicino_{col}", on="pointerover", clear="pointerout", fields=["giorno"], empty=False)
+    x = alt.X("giorno:T", title=None, axis=alt.Axis(format="%d/%m"))
+    base = alt.Chart(df).encode(x=x, y=alt.Y(f"{col}:Q", title=title),
+                                color=alt.Color("simulazione:N", sort=None, legend=alt.Legend(orient="bottom", columns=1, title=None,
+                                                                                             labelLimit=600)))
+    names = tip.attrs.get("titoli") or {}
+    band = alt.Chart(tip).mark_rect(opacity=0).encode(
+        x="da:T", x2="a:T",
+        tooltip=[alt.Tooltip(f"{c}:N", title=names.get(c, c)) for c in tip.columns if c not in ("giorno", "da", "a")]).add_params(near)
+    rule = alt.Chart(tip).mark_rule(color="gray").encode(x=x, opacity=alt.condition(near, alt.value(0.7), alt.value(0)))
+    dots = base.mark_point(filled=True, size=70).encode(opacity=alt.condition(near, alt.value(1), alt.value(0)))
+    return (base.mark_line(interpolate="monotone") + rule + dots + band).properties(height=300)
+
+
+def page_simulator(ex):
+    head("Simulatore FSRS")
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    st.caption("Come il simulatore FSRS di Anki: prevede giorno per giorno le review future, il tempo e quanti "
+               "argomenti ricorderai, con lo stesso algoritmo dell'app. Cambia i parametri e aggiungi le simulazioni "
+               "al confronto.")
+    o = ex["options"]
+    chs = [c for c in db.chapters(con, ex["id"]) if not c["suspended"]]
+    exam = ex["exam_date_d"]
+    to_exam = max((exam - today()).days, 1) if exam else 60
+    with st.form("sim"):
+        c1, c2, c3 = st.columns(3)
+        days = c1.number_input("Giorni da simulare", 1, 3650, to_exam, help="Di default fino al giorno dell'esame")
+        extra = c2.number_input("Argomenti nuovi in più da simulare", 0, 500, 0,
+                                help="Oltre a quelli già presenti nell'esame (es. sbobine che devi ancora caricare)")
+        newpd = c3.number_input("Argomenti nuovi al giorno", 0.0, 50.0, float(o["nuovi_al_giorno"]), 0.5)
+        c1, c2, c3 = st.columns(3)
+        maxrev = c1.number_input("Ripassi massimi al giorno", 1, 500, int(o["max_ripassi_al_giorno"]))
+        ret = c2.slider("Ritenzione desiderata", 0.70, 0.99, float(o["ritenzione_desiderata"]), 0.01)
+        maxiv = c3.number_input("Intervallo massimo (giorni)", 1, 36500, int(o["intervallo_massimo"]))
+        c1, c2 = st.columns(2)
+        use_cal = c1.checkbox("Rispetta il calendario (giorni ridotti e di riposo)", True)
+        stop_exam = c2.checkbox("Nessun ripasso dopo l'esame (come l'app)", bool(exam), disabled=not exam)
+        go = st.form_submit_button("Simula", type="primary")
+    log = db.revlog(con, exam_id=ex["id"])
+    fp, rp = simulate.rating_probs(log)
+    avg_new = sum(planner.est_minutes(c["text"]) for c in chs) / len(chs) if chs else 20
+    avg_rev = sum(planner.review_minutes(c["text"]) for c in chs) / len(chs) if chs else 8
+    avg_pag = sum(planner.page_count(c) for c in chs) / len(chs) if chs else 5
+    if go:
+        from fsrs import Card
+        new = sorted([c for c in chs if not c["card_json"]],
+                     key=lambda c: (c["planned_date"] or "9999", planner.PRIORITY_RANK.get(c["priority"], 1), c["order_idx"]))
+        cards = [simulate.SimCard(c["id"], Card.from_json(c["card_json"]),
+                                  date.fromisoformat(c["due"]) if c["due"] else today(),
+                                  planner.est_minutes(c["text"]), planner.review_minutes(c["text"]), planner.page_count(c))
+                 for c in chs if c["card_json"]]
+        cards += [simulate.SimCard(c["id"], None, None, planner.est_minutes(c["text"]), planner.review_minutes(c["text"]),
+                                   planner.page_count(c))
+                  for c in new]
+        cards += [simulate.SimCard(-i, None, None, avg_new, avg_rev, avg_pag) for i in range(1, int(extra) + 1)]
+        with st.spinner("Simulo…"):
+            rows = simulate.run(cards, today(), int(days), o, newpd, int(maxrev), ret, int(maxiv), use_cal,
+                                first_probs=fp, recall_probs=rp, exam=exam if stop_exam else None)
+        sims = st.session_state.setdefault("sims", [])
+        label = f"#{len(sims) + 1}: {newpd:g} nuovi/g · max {maxrev} ripassi · ritenzione {ret:.2f}"
+        sims.append({"label": label, "rows": rows, "summary": simulate.summary(rows, len(cards)),
+                     "params": {"nuovi_al_giorno": max(1, round(newpd)), "max_ripassi_al_giorno": int(maxrev),
+                                "ritenzione_desiderata": float(ret), "intervallo_massimo": int(maxiv)}})
+    sims = [s for s in st.session_state.get("sims", []) if "pagine_medie" in s["summary"]]   # scarta quelle senza pagine
+    if not sims:
+        st.info("Imposta i parametri e premi «Simula».")
+        return
+    last = sims[-1]["summary"]
+    c = st.columns(5)
+    c[0].metric("Review totali", f"{last['review_totali']:.0f}")
+    c[1].metric("Tempo totale", f"{last['minuti_totali'] / 60:.0f} h")
+    c[2].metric("Tempo al giorno", f"{last['minuti_medi']:.0f} min", help="Media nei giorni di studio")
+    c[3].metric("Pagine al giorno", planner.fmt_num(last["pagine_medie"]),
+                help=f"Media nei giorni di studio, nuove e di ripasso. In tutto {last['pagine_totali']:.0f} pagine")
+    c[4].metric("Ricordati alla fine", f"{last['ritenzione_finale'] * 100:.0f}%",
+                help="Probabilità media di ricordare ogni argomento nell'ultimo giorno simulato")
+    df = pd.concat([pd.DataFrame(s["rows"]).assign(simulazione=s["label"]) for s in sims])
+    df["giorno"] = pd.to_datetime(df["giorno"])
+    df["review"] = df["ripassi"] + df["nuovi"]
+    df["pagine"] = df["p_nuove"] + df["p_ripasso"]
+    t1, t4, t2, t3 = st.tabs(["Review", "Pagine", "Tempo", "Memorizzati"])
+    titles, hover = simulate.hover_rows(sims, today())
+    tips = {}
+    for k, v in hover.items():
+        tips[k] = pd.DataFrame(v)
+        tips[k].attrs["titoli"] = titles
+    for tab, col, title in ((t1, "review", "review al giorno"), (t4, "pagine", "pagine al giorno"), (t2, "minuti", "minuti al giorno"),
+                            (t3, "memorizzati", "argomenti memorizzati")):
+        with tab:
+            st.altair_chart(sim_chart(df, tips[col], col, title), width="stretch")
+    st.caption("Passa il cursore sul grafico per vedere le statistiche di quel giorno.")
+    st.caption("Memorizzati = somma delle probabilità di ricordo degli argomenti già studiati (come la curva «Memorized» "
+               "di Anki). Esiti dei ripassi estratti a caso secondo la memoria prevista da FSRS"
+               + (" e le proporzioni dei tuoi tasti." if len(log) >= 5 else " (proporzioni tipiche dei tasti finché non hai almeno 5 review).")
+               + " Media di 8 simulazioni.")
+    st.dataframe(pd.DataFrame([{"Simulazione": s["label"], "Review": round(s["summary"]["review_totali"]),
+                                "Ore totali": round(s["summary"]["minuti_totali"] / 60, 1),
+                                "Min/giorno di studio": round(s["summary"]["minuti_medi"]),
+                                "Pagine/giorno di studio": round(s["summary"]["pagine_medie"], 1),
+                                "Ricordati alla fine": f"{s['summary']['ritenzione_finale'] * 100:.0f}%"} for s in sims]),
+                 hide_index=True, width="stretch")
+    c1, c2 = st.columns(2)
+    if c1.button("Svuota il confronto"):
+        st.session_state["sims"] = []
+        st.rerun()
+    if c2.button("Usa i parametri dell'ultima simulazione come opzioni dell'esame",
+                 help="Imposta nuovi al giorno, ripassi massimi, ritenzione e intervallo massimo, poi riadatta il piano"):
+        db.update_exam(con, ex["id"], options=dict(o, **sims[-1]["params"]))
+        save_and_adapt(ex["id"], "parametri dal simulatore")
+
+
+# ======================================================================== simulazione d'esame orale
+def page_oral(ex):
+    head("Simulazione d'esame")
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    by = {c["id"]: c for c in db.chapters(con, ex["id"])}
+    past = db.orals(con, ex["id"])
+    cur = next((o for o in past if o["status"] == "in corso"), None)
+    if cur:
+        oral_run(ex, cur, by)
+        return
+    done = [o for o in past if o["status"] == "finita"]
+    show = st.session_state.get("oral_id")
+    if last := next((o for o in done if o["id"] == show), None):
+        oral_result(ex, last, by)
+        if st.button(":material/school: Nuova simulazione", type="primary"):
+            st.session_state.pop("oral_id", None)
+            st.rerun()
+    else:
+        oral_start(ex, by, past)
+    oral_history(done)
+
+
+def oral_start(ex, by: dict, past: list[dict]):
+    st.markdown("Come all'orale: il commissario **estrae gli argomenti a sorpresa**, tu rispondi a voce, lui fa **domande di "
+                "approfondimento** su quello che hai detto. I giudizi arrivano solo alla fine, con un **voto unico**.")
+    chs = [c for c in by.values() if not c["suspended"]]
+    studied = [c for c in chs if c["due"]]
+    if not chs:
+        st.info("Nessun argomento in questo esame.")
+        return
+    every = st.checkbox("Estrai anche capitoli che non ho ancora studiato", len(studied) < 3, key=f"or_all{ex['id']}",
+                        help=f"Studiati finora: {len(studied)} su {len(chs)}.")
+    groups, saved = oral.by_subject(chs), ex["options"].get("simulazione") or {}
+    many = len(groups) > 1
+    if many:
+        st.markdown("**Quante domande per ciascuna materia?** Con 0 argomenti la materia non esce.")
+    want, follow, short = {}, {}, []
+    for k, ((subj, cs), dflt) in enumerate(zip(groups.items(), oral.default_counts(list(groups)))):
+        old = saved.get(subj) or {}
+        cols = st.columns([2, 1, 1], vertical_alignment="center") if many else [None, *st.columns(2)]
+        avail = len(cs) if every else sum(1 for c in cs if c["due"])
+        if many:
+            cols[0].markdown(f"**{subj or 'Altri argomenti'}**  \n{avail} capitoli da cui estrarre")
+        want[subj] = int(cols[1].number_input("Argomenti da estrarre", 0 if many else 1, 6,
+                                              min(old.get("argomenti", dflt), 6), key=f"or_n{ex['id']}_{k}"))
+        follow[subj] = int(cols[2].number_input("Approfondimenti", 0, 4, old.get("approfondimenti", 2),
+                                                key=f"or_f{ex['id']}_{k}", help="Domande che il commissario fa su ogni argomento, dopo la tua esposizione"))
+        if want[subj] > avail:
+            short.append(f"{subj or 'capitoli'}: {avail}")
+    tot, quests = sum(want.values()), sum(n * (1 + follow[m]) for m, n in want.items())
+    if tot:
+        st.markdown(f"In tutto: **{tot} {'argomento' if tot == 1 else 'argomenti'}, {quests} domande**.")
+    else:
+        st.warning("Scegli almeno un argomento.")
+    if short:
+        st.warning(f"Capitoli disponibili insufficienti ({', '.join(short)}): riduci gli argomenti"
+                   + ("." if every else " o spunta la casella qui sopra."))
+    st.caption("Escono più spesso i capitoli ad alta priorità, con voti bassi, che stai dimenticando o più chiesti all'esame. Puoi fermarti e "
+               "riprendere quando vuoi: ogni risposta viene salvata.")
+    if not has_key():
+        st.warning("Serve la chiave DeepSeek.")
+    if st.button(":material/casino: Inizia l'esame", type="primary", disabled=not tot or bool(short) or not has_key()):
+        recent = {t["cid"] for o in past[:1] for t in o["state"]["argomenti"]}
+        drawn, cnt = [], asked.counts(con, ex["id"])
+        for subj, cs in groups.items():
+            pool = [dict(c, chiesto=cnt.get(c["id"], 0)) for c in cs if every or c["due"]]
+            recalls = {c["id"]: srs.retrievability(c["card_json"], today(), ex["options"]) for c in pool}
+            drawn += oral.draw(pool, want[subj], recalls, recent)
+        choice = {m: {"argomenti": want[m], "approfondimenti": follow[m]} for m in groups}
+        db.update_exam(con, ex["id"], options=dict(ex["options"], simulazione={**saved, **choice}))
+        db.add_oral(con, ex["id"], oral.new_state(drawn, follow))
+        st.rerun()
+
+
+def oral_run(ex, o: dict, by: dict):
+    ss, state, oid = st.session_state, o["state"], o["id"]
+    gone = [t for t in state["argomenti"] if t["cid"] not in by]
+    if gone:                                     # capitolo eliminato nel frattempo
+        state["argomenti"] = [t for t in state["argomenti"] if t["cid"] in by]
+        db.update_oral(con, oid, state, **({} if state["argomenti"] else {"status": "interrotta"}))
+        st.rerun()
+    step, i, j = oral.phase(state)
+    tot = len(state["argomenti"])
+    err = ss.get("oral_err")
+    if step == "rispondi":
+        t = state["argomenti"][i]
+        st.progress((i + j / len(t["turni"])) / tot, f"Argomento {i + 1} di {tot}"
+                    + (f" · approfondimento {j} di {len(t['turni']) - 1}" if j else ""))
+        with st.container(border=True):
+            st.markdown(f"### {t['turni'][j]['domanda']}")
+        key = f"o{oid}_{i}_{j}"
+        audio = audio_answer(key, "Premi il microfono, rispondi, poi premi stop")
+        c1, c2 = st.columns([1, 1])
+        if c1.button("Consegna la risposta", type="primary", disabled=not audio, key=f"go{key}"):
+            with st.spinner("Trascrivo la risposta…"):
+                try:
+                    path = save_audio(audio, key)
+                    tr = transcribe(path)
+                except Exception as e:
+                    st.error(f"Trascrizione non riuscita: {e}")
+                    tr = None
+            if tr and tr.words:
+                t["turni"][j]["risposta"] = oral.answer_of(tr, path)
+                db.update_oral(con, oid, state)
+                st.rerun()
+            elif tr:
+                st.warning("Nessun parlato riconosciuto: riprova.")
+        if c2.button("Non so rispondere", key=f"skip{key}"):
+            t["turni"][j]["risposta"] = {"saltata": True}
+            db.update_oral(con, oid, state)
+            st.rerun()
+    elif step == "domande":
+        t = state["argomenti"][i]
+        st.progress(i / tot, f"Argomento {i + 1} di {tot}")
+        if not err:
+            with st.spinner("Il commissario prepara la prossima domanda…"):
+                try:
+                    qs = oral.follow_ups(t["titolo"], by[t["cid"]]["text"], t["turni"], oral.follow_count(state, t),
+                                         ex["profile"], t.get("materia") or ex["name"], RUBRIC,
+                                         notes=asked.notes(asked.listing(con, ex["id"], t["cid"])))
+                    t["turni"] += [{"domanda": q, "risposta": None} for q in qs]
+                    t["chieste"] = True
+                    db.update_oral(con, oid, state)
+                except Exception as e:
+                    ss["oral_err"] = deepseek.explain_error(e)
+            st.rerun()
+        st.error(f"Non riesco a preparare le domande: {err} La tua risposta è salvata.")
+        c1, c2 = st.columns(2)
+        if c1.button("Riprova", type="primary"):
+            ss.pop("oral_err")
+            st.rerun()
+        if c2.button("Continua senza approfondimenti"):
+            ss.pop("oral_err")
+            t["chieste"] = True
+            db.update_oral(con, oid, state)
+            st.rerun()
+    elif step == "valuta":
+        st.progress(1.0, "Esame concluso")
+        if not err:
+            with st.spinner("La commissione sta decidendo il voto… (di solito meno di un minuto)"):
+                errors = oral.evaluate_all(state, {k: c["text"] for k, c in by.items()}, ex["profile"], ex["name"], RUBRIC)
+                db.update_oral(con, oid, state)
+            if errors:
+                ss["oral_err"] = deepseek.explain_error(errors[0])
+            st.rerun()
+        st.error(f"Valutazione non completata: {err} Le risposte sono salvate.")
+        if st.button("Riprova", type="primary"):
+            ss.pop("oral_err")
+            st.rerun()
+    else:
+        db.update_oral(con, oid, state, status="finita", voto=oral.final_grade(state, RUBRIC["voto"])["voto"])
+        ss["oral_id"] = oid
+        st.rerun()
+    st.divider()
+    if st.button("Interrompi la simulazione", help="La simulazione finisce qui, senza voto."):
+        db.update_oral(con, oid, status="interrotta")
+        ss.pop("oral_err", None)
+        st.rerun()
+
+
+def oral_result(ex, o: dict, by: dict):
+    topics = o["state"]["argomenti"]
+    g = oral.final_grade(o["state"], RUBRIC["voto"])
+    c1, c2 = st.columns([1, 2])
+    c1.metric("Voto finale", evaluate.voto_str(g), g["giudizio"], delta_color="off")
+    c2.markdown(g["descrizione_fascia"])
+    if g["errori_gravi"]:
+        st.error(f"Errori gravi: {g['errori_gravi']}. Con un errore grave il voto non supera "
+                 f"{RUBRIC['voto'].get('tetto_con_errore_grave', 24)}/30.")
+    if parts := oral.subject_grades(o["state"]):
+        st.markdown("**Media per materia:** " + " · ".join(f"{m} {v:.0f}/30" for m, v in parts))
+    st.caption("Media dei voti degli argomenti, che comprendono già le penalità per gli errori.")
+    for k, t in enumerate(topics):
+        ev = t["ev"]
+        with st.expander(f"{k + 1}. {t['titolo']} — {evaluate.voto_str(ev['esito'])}", expanded=len(topics) == 1):
+            for turn, a in zip(t["turni"], ev["risposte"]):
+                show_answer(turn["domanda"], (turn["risposta"] or {}).get("ann", ""), a)
+                st.divider()
+            show_result(ev, t["m"], t["ann"])
+    if o["applied"]:
+        st.caption(":material/check_circle: Risultati già usati come ripassi.")
+    elif (today() - date.fromisoformat(o["created_at"][:10])).days <= 1:
+        rs = {t["cid"]: srs.suggested_rating(t["ev"]["totale"]) for t in topics if t["cid"] in by}
+        st.markdown("**Vuoi contare la simulazione come ripasso di questi capitoli?** "
+                    + " · ".join(f"{by[c]['title']}: {srs.RATINGS[r]}" for c, r in rs.items()))
+        if st.button(":material/replay: Usa i risultati come ripassi", help="Applica a ogni capitolo il tasto suggerito dal suo voto e ne programma il prossimo ripasso"):
+            for t in topics:
+                ch = db.chapter(con, t["cid"])
+                if ch:
+                    r = rs[t["cid"]]
+                    card, due = srs.review(ch["card_json"], r, today(), ex["options"], ex["exam_date_d"], db.due_load(con, ex["id"]))
+                    db.apply_rating(con, None, ch["id"], r, card, due, t["ev"]["totale"])
+            db.update_oral(con, o["id"], applied=1)
+            st.session_state["last_done"] = "Ripassi aggiornati con i risultati della simulazione."
+            st.rerun()
+
+
+def oral_history(done: list[dict]):
+    if not done:
+        return
+    st.subheader("Simulazioni fatte")
+    if len(done) > 1:
+        st.line_chart(pd.DataFrame([{"data": pd.to_datetime(o["created_at"]), "Voto /30": o["voto"]} for o in done]),
+                      x="data", y="Voto /30", height=200)
+    for o in done:
+        c1, c2 = st.columns([6, 1])
+        d = datetime.fromisoformat(o["created_at"])
+        c1.markdown(f"**{d:%d/%m/%Y %H:%M}** · **{o['voto']}/30** · " + ", ".join(t["titolo"] for t in o["state"]["argomenti"]))
+        if c2.button("Apri", key=f"oral{o['id']}"):
+            st.session_state["oral_id"] = o["id"]
+            st.rerun()
+
+
+# ======================================================================== ripasso degli errori
+SHEET_DAYS = 3          # da quanti giorni prima dell'esame «Oggi» propone le schede
+
+
+def today_extras(ex: dict):
+    """In «Oggi»: errori da rifare e, negli ultimi giorni, le schede finali."""
+    mistakes.collect(con, ex["id"])
+    n = len(mistakes.queue(con, ex["id"], today())) + len(mistakes.listing(con, ex["id"], "nuovo"))
+    if n and st.button(f":material/healing: Rifai i tuoi errori ({n})"):
+        goto("Errori")
+    left = (ex["exam_date_d"] - today()).days if ex["exam_date_d"] else None
+    if left is not None and 0 <= left <= SHEET_DAYS and st.button(":material/description: Apri le schede dell'ultimo giorno", type="primary"):
+        goto("Scheda finale")
+
+
+def page_mistakes(ex):
+    ss, eid = st.session_state, ex["id"]
+    head("Ripasso degli errori")
+    st.caption("Errori e concetti mancanti di ripetizioni, domande e simulazioni diventano domande brevi. Una domanda è imparata "
+               "quando la sai due volte in giorni diversi; se non la sai torna subito in fondo all'elenco.")
+    mistakes.collect(con, eid)
+    fresh = mistakes.listing(con, eid, "nuovo")
+    if fresh and not ss.get("mk_err") and has_key():
+        with st.spinner(f"Preparo le domande dai tuoi errori ({len(fresh)} nuovi)…"):
+            errors = mistakes.prepare(con, eid, today())
+        if errors:
+            ss["mk_err"] = deepseek.explain_error(errors[0])
+        st.rerun()
+    if fresh:
+        st.warning(f"{len(fresh)} errori non hanno ancora una domanda. " + (ss.get("mk_err") or "Serve la chiave DeepSeek."))
+        c1, c2 = st.columns(2)
+        if has_key() and c1.button("Riprova"):
+            ss.pop("mk_err", None)
+            st.rerun()
+        if c2.button("Usa gli errori così come sono", help="Senza DeepSeek: la domanda riporta quello che avevi detto"):
+            mistakes.prepare(con, eid, today(), use_ai=False)
+            ss.pop("mk_err", None)
+            st.rerun()
+    todo, active, done = (mistakes.queue(con, eid, today()), mistakes.listing(con, eid, "attivo"),
+                          mistakes.listing(con, eid, "imparata"))
+    if not (active or done):
+        if not fresh:
+            st.info("Ancora nessun errore: l'elenco si riempie da solo quando fai una ripetizione o una simulazione.")
+        return
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Da rifare oggi", len(todo))
+    c2.metric("Ancora da imparare", len(active))
+    c3.metric("Imparati", len(done))
+    if todo:
+        mistake_card(ex, todo[0])
+    else:
+        nxt = min((m["due"] for m in active), default=None)
+        st.success("Per oggi hai finito gli errori." + (f" I prossimi: {fmt_date(nxt)}." if nxt else ""))
+    with st.expander(f"Tutto l'elenco ({len(active) + len(done)})"):
+        for m in active + done:
+            a, b = st.columns([6, 1])
+            again = f" · sbagliato {m['wrong']} volte" if m["wrong"] > 1 else ""
+            a.markdown(f"{':material/check_circle:' if m['status'] == 'imparata' else ':material/healing:'} **{m['question']}**  \n{m['answer']}")
+            a.caption(m["title"] + again)
+            if m["status"] == "imparata":
+                if b.button("Rifai", key=f"mkr{m['id']}"):
+                    mistakes.set_status(con, m["id"], "attivo", today())
+                    st.rerun()
+            elif b.button("Togli", key=f"mkd{m['id']}", help="Non chiederla più"):
+                mistakes.set_status(con, m["id"], "tolta", today())
+                st.rerun()
+    with st.expander("Esporta in Anki"):
+        which = st.radio("Quali", ["Solo quelli da imparare", "Tutti"], horizontal=True, key="mk_which")
+        ms = active if which.startswith("Solo") else active + done
+        st.caption(f"Carte: {len(ms)}. In Anki: File → Importa, scegli il file e controlla che il tipo di nota sia «Base». Le carte "
+                   f"vanno nel mazzo «Tutor AI::{ex['name']}»; se reimporti il file, quelle già presenti non si duplicano.")
+        st.download_button("Scarica il file per Anki", mistakes.anki_text(ms, ex["name"]), file_name=f"errori-{ex['name']}.txt",
+                           mime="text/plain", disabled=not ms)
+
+
+def voice_check(key: str, question: str, ch: dict, materia: str) -> dict | None:
+    """Risposta a voce a una domanda breve: ritorna la valutazione (con "ann" e "audio") appena è pronta."""
+    audio = audio_answer(key, "Premi il microfono, rispondi, poi premi stop")
+    if not st.button("Valuta la risposta", key=f"go{key}", disabled=not (audio and has_key())):
+        return None
+    try:
+        with st.spinner("Ascolto e valuto la risposta…"):
+            path = save_audio(audio, key)
+            tr = transcribe(path)
+            if not tr.words:
+                st.warning("Nessun parlato riconosciuto: riprova.")
+                return None
+            ann = fluency.annotate(tr)
+            return dict(oral.evaluate_answer(question, ann, ch["title"], ch["text"], materia), ann=ann, audio=path)
+    except Exception as e:
+        st.error(deepseek.explain_error(e))
+        return None
+
+
+def mistake_card(ex: dict, m: dict):
+    ss = st.session_state
+    turn = f"{m['id']}_{m['wrong']}_{m['streak']}"          # cambia a ogni risposta: la carta riparte coperta
+    ch = db.chapter(con, m["chapter_id"])
+    with st.container(border=True, key="vetro_errore"):
+        st.caption(m["title"] + (f" · sbagliato {m['wrong']} volte" if m["wrong"] > 1 else ""))
+        st.markdown(f"### {m['question']}")
+        res = ss.get("mk_voice") if (ss.get("mk_voice") or {}).get("turn") == turn else None
+        if not res and ss.get("mk_open") != turn:
+            if st.button("Mostra la risposta", type="primary", key=f"mko{turn}"):
+                ss["mk_open"] = turn
+                st.rerun()
+            with st.expander(":material/mic: Rispondi a voce e fatti valutare"):
+                if a := voice_check(f"mk{turn}", m["question"], ch, oral.subject_of(m["title"]) or ex["name"]):
+                    ss["mk_voice"] = dict(a, turn=turn)
+                    st.rerun()
+            return
+        if res:
+            show_answer("La tua risposta", res["ann"], res)
+        st.success(m["answer"])
+        if m["kind"] == "errore" and m["said"]:
+            st.caption(f"La volta in cui hai sbagliato avevi detto: «{m['said']}»")
+        knew = res is None or res["punteggio"] >= 6
+        c1, c2 = st.columns(2)
+        no = c1.button(":material/close: Non la sapevo", key=f"mkn{turn}", width="stretch", type="secondary" if knew else "primary")
+        yes = c2.button(":material/check_circle: La sapevo", key=f"mky{turn}", width="stretch", type="primary" if knew else "secondary")
+        if no or yes:
+            mistakes.answer(con, m, yes, today(), ex["exam_date_d"])
+            ss.pop("mk_voice", None)
+            ss.pop("mk_open", None)
+            st.rerun()
+
+
+# ======================================================================== domande vere d'esame
+def page_asked(ex):
+    ss, eid = st.session_state, ex["id"]
+    head("Domande d'esame")
+    st.caption("Incolla le domande raccolte dai colleghi, anche in disordine: l'app le separa, le collega ai capitoli e alza la "
+               "priorità di quelli più chiesti. Il commissario le usa nelle ripetizioni e nella simulazione d'esame.")
+    if msg := ss.pop("last_done", None):
+        st.success(msg)
+    chs = db.chapters(con, eid)
+    by, qs = {c["id"]: c for c in chs}, asked.listing(con, eid)
+    with st.expander(":material/add: Aggiungi domande", expanded=not qs):
+        v = ss.get("as_v", 0)
+        text = st.text_area("Domande", height=220, key=f"as_t{v}",
+                            placeholder="Es.\nIctus ischemico, terapia in acuto x3\nIdrocefalo normoteso e poi i tumori extra-assiali")
+        ups = st.file_uploader("Oppure carica un file", type=["pdf", "docx", "txt", "md"], accept_multiple_files=True, key=f"as_f{v}")
+        if st.button("Collega ai capitoli", type="primary", disabled=not (chs and has_key())):
+            try:
+                full = "\n".join([text] + [text_extract.extract(u.name, u.getvalue()) for u in ups]).strip()
+                if asked.already(con, eid, full):
+                    st.warning("Queste domande le hai già aggiunte: non le conto due volte.")
+                elif not full:
+                    st.warning("Non ho trovato testo.")
+                else:
+                    with st.spinner("DeepSeek legge le domande e cerca i capitoli…"):
+                        found = asked.parse(full, chs)
+                    if not found:
+                        st.warning("Non ho trovato domande in questo testo.")
+                    else:
+                        n = asked.save(con, eid, full, found)
+                        up = asked.raise_priorities(con, eid)
+                        lost = sum(1 for q in found if not q["chapter_id"])
+                        ss["last_done"] = (
+                            f"{len(found)} domande lette, {n} nuove." + (f" {lost} senza capitolo: assegnale nella tabella." if lost else "")
+                            + (" Priorità alzata: " + "; ".join(f"{c['title']} ({c['priority']})" for c in up) + "." if up else
+                               " Nessuna priorità da alzare."))
+                        ss["as_v"] = v + 1
+                        st.rerun()
+            except Exception as e:
+                st.error(deepseek.explain_error(e))
+    if not qs:
+        return
+    cnt = asked.counts(con, eid)
+    if cnt:
+        st.subheader("I capitoli più chiesti")
+        top = sorted(cnt, key=lambda c: -cnt[c])
+        st.dataframe(pd.DataFrame([{"Capitolo": by[c]["title"], "Volte": cnt[c], "Priorità": by[c]["priority"],
+                                    "Ultimo punteggio": by[c]["last_score"]} for c in top]), hide_index=True, width="stretch",
+                     column_config={"Volte": st.column_config.ProgressColumn(min_value=0, max_value=max(cnt.values()), format="%d")})
+    st.subheader("Allenati")
+    ids = [q["id"] for q in qs if q["chapter_id"]]
+    byq = {q["id"]: q for q in qs}
+    if ids:
+        if ss.get("as_pick") not in ids:                 # domanda eliminata o di un altro esame
+            ss.pop("as_pick", None)
+        if st.button(":material/casino: Un'altra a caso"):
+            pool = [i for i in ids if i != ss.get("as_pick")] or ids
+            ss["as_pick"] = random.choices(pool, [byq[i]["times"] * (1 if byq[i]["last_json"] else 3) for i in pool])[0]
+        pick = st.selectbox("Domanda", ids, format_func=lambda i: ("✓ " if byq[i]["last_json"] else "") + byq[i]["question"], key="as_pick")
+        q, ch = byq[pick], by[byq[pick]["chapter_id"]]
+        st.markdown(f"### {q['question']}")
+        st.caption(ch["title"] + (f" · chiesta {q['times']} volte" if q["times"] > 1 else ""))
+        old = asked.last(q)
+        n = old.get("volta", 1) if old else 0
+        if a := voice_check(f"as{q['id']}_{n}", q["question"], ch, oral.subject_of(ch["title"]) or ex["name"]):
+            asked.update(con, q["id"], last_json=json.dumps(dict(a, volta=n + 1), ensure_ascii=False))
+            st.rerun()
+        if old:
+            show_answer("La tua ultima risposta", old["ann"], old)
+    st.subheader("Tutte le domande")
+    names = ["—"] + [c["title"] for c in chs]
+    rows = pd.DataFrame([{"id": q["id"], "Domanda": q["question"], "Volte": q["times"],
+                          "Capitolo": by[q["chapter_id"]]["title"] if q["chapter_id"] else "—", "Elimina": False} for q in qs])
+    ed = st.data_editor(rows, hide_index=True, width="stretch", key=f"as_ed{ss.get('as_ed', 0)}", column_config={
+        "id": None, "Domanda": st.column_config.TextColumn(width="large"),
+        "Volte": st.column_config.NumberColumn(min_value=1, max_value=999, step=1),
+        "Capitolo": st.column_config.SelectboxColumn(options=names, required=True)})
+    if st.button("Salva le modifiche"):
+        ids_by_title = {c["title"]: c["id"] for c in chs}
+        for _, r in ed.iterrows():
+            if r["Elimina"]:
+                asked.delete(con, int(r["id"]))
+            else:
+                old = byq[int(r["id"])]
+                cid = old["chapter_id"] if old["chapter_id"] and by[old["chapter_id"]]["title"] == r["Capitolo"] else \
+                    ids_by_title.get(r["Capitolo"])
+                asked.update(con, int(r["id"]), question=(r["Domanda"] or "").strip() or old["question"],
+                             times=int(r["Volte"]) if pd.notna(r["Volte"]) else 1, chapter_id=cid)
+        up = asked.raise_priorities(con, eid)
+        ss["last_done"] = "Modifiche salvate." + (" Priorità alzata: " + "; ".join(c["title"] for c in up) + "." if up else "")
+        ss["as_ed"] = ss.get("as_ed", 0) + 1
+        st.rerun()
+
+
+# ======================================================================== scheda dell'ultimo giorno
+def page_sheets(ex):
+    ss, eid = st.session_state, ex["id"]
+    head("Scheda dell'ultimo giorno")
+    eve = f" il {(ex['exam_date_d'] - timedelta(days=1)).strftime('%d/%m')}, il giorno prima dell'esame" if ex["exam_date_d"] else \
+        " il giorno prima dell'esame"
+    st.caption(f"Una pagina per capitolo da rileggere{eve}: punti chiave dalla sbobina, i tuoi errori e le domande più chieste. "
+               "Errori e domande si aggiornano da soli; la scheda si riscrive solo se lo chiedi.")
+    if msg := ss.pop("last_done", None):
+        st.success(msg)
+    if err := ss.pop("sh_err", None):
+        st.error(err)
+    chs = [c for c in db.chapters(con, eid) if not c["suspended"]]
+    if not chs:
+        st.info("Nessun argomento.")
+        return
+    mistakes.collect(con, eid)
+    groups = oral.by_subject(chs)
+    if len(groups) > 1:
+        pick = st.multiselect("Materie", list(groups), default=list(groups), format_func=lambda s: s or "Altri argomenti", key=f"sh_m{eid}")
+        chs = [c for c in chs if oral.subject_of(c["title"]) in pick]
+    have = sheets.stored(con, eid)
+    ready = [c for c in chs if c["id"] in have]
+    miss = [c for c in chs if c["id"] not in have or have[c["id"]]["vecchia"]]
+    st.markdown(f"**Schede pronte: {len(ready)} su {len(chs)}.**")
+    if miss:
+        cost = sheets.estimate(miss)
+        n = len(miss)
+        lab = "Scrivi la scheda che manca" if n == 1 else f"Scrivi le {n} schede che mancano"
+        if st.button(lab, type="primary", disabled=not has_key(), help="Ogni scheda è salvata appena pronta: puoi interrompere e riprendere."):
+            sheet_build(miss)
+        st.caption((f"Costo stimato: circa {cost:.2f} $. " if cost is not None else "") + "Servono alcuni minuti per molti capitoli: "
+                   "tieni aperta questa pagina.")
+    if not ready:
+        return
+    pages = [(c, have[c["id"]], mistakes.of_chapter(con, c["id"]), asked.listing(con, eid, c["id"])) for c in ready]
+    st.download_button(f":material/download: Scarica {'la scheda' if len(pages) == 1 else f'tutte le {len(pages)} schede'} da stampare", sheets.to_docx(ex["name"], pages),
+                       file_name=f"schede-{ex['name']}.docx",
+                       help="File Word, si apre anche con Pages: un foglio per capitolo, da stampare o salvare in PDF")
+    by = {p[0]["id"]: p for p in pages}
+    if ss.get(f"sh_c{eid}") not in by:                   # capitolo tolto dalla scelta delle materie
+        ss.pop(f"sh_c{eid}", None)
+    cid = st.selectbox("Capitolo", list(by), format_func=lambda i: by[i][0]["title"], key=f"sh_c{eid}")
+    c, s, errs, qs = by[cid]
+    with st.container(border=True, key="vetro_scheda"):
+        st.markdown(f"### {c['title']}")
+        st.markdown(s["in_una_frase"])
+        if s["scaletta"]:
+            st.caption(" → ".join(s["scaletta"]))
+        for title, items in (("Punti chiave", s["punti_chiave"]), ("Da sapere a memoria", s["da_memorizzare"]),
+                             ("Non confondere", s["non_confondere"])):
+            if items:
+                st.markdown(f"**{title}**\n" + "\n".join(f"- {x}" for x in items))
+        if errs:
+            st.error("**I tuoi errori**\n" + "\n".join(
+                f"- {e['question']} **{e['answer']}**" + (f" _(sbagliato {e['wrong']} volte)_" if e["wrong"] > 1 else "")
+                for e in errs[:sheets.MAX_ERRORS]))
+        if qs:
+            st.markdown("**Chiesto all'esame**\n" + "\n".join(
+                f"- {q['question']}" + (f" (×{q['times']})" if q["times"] > 1 else "") for q in qs[:sheets.MAX_ASKED]))
+    if st.button("Riscrivi questa scheda", disabled=not has_key()):
+        sheet_build([c])
+
+
+def sheet_build(chapters: list[dict]):
+    bar = st.progress(0.0, f"Scrivo le schede… 0 di {len(chapters)}")
+    errors = sheets.build(con, chapters, progress=lambda d, t: bar.progress(d / t, f"Scrivo le schede… {d} di {t}"))
+    ok = len(chapters) - len(errors)
+    if ok:
+        st.session_state["last_done"] = "Scheda scritta." if ok == 1 else f"{ok} schede scritte."
+    if errors:
+        st.session_state["sh_err"] = f"Schede non riuscite: {len(errors)}. {deepseek.explain_error(errors[0])}"
+    st.rerun()
+
+
+# ======================================================================== più esami insieme
+def fmt_min(m: float) -> str:
+    m = round(m)
+    return f"{m // 60} h {m % 60:02d}" if m >= 60 else f"{m} min"
+
+
+def exam_load_chart(rows: list[dict], key: str, cap: list[dict] | None = None):
+    """Carico per esame, in pagine o in tempo; la linea del tempo disponibile vale solo per il tempo."""
+    how = st.radio("Mostra", ["Pagine", "Tempo"], horizontal=True, key=key, label_visibility="collapsed")
+    if how == "Tempo":
+        exam_chart(rows, "minuti", "minuti al giorno", cap)
+    else:
+        exam_chart(rows, "pagine", "pagine al giorno")
+
+
+def exam_row(day, name: str, minutes: float, n_new: int, n_rev: int, p_new: float, p_rev: float) -> dict:
+    return {"giorno": day, "esame": name, "pagine": p_new + p_rev, "pagine nuove": p_new, "pagine di ripasso": p_rev,
+            "minuti": minutes, "nuovi": n_new, "ripassi": n_rev}
+
+
+def exam_chart(rows: list[dict], y: str, title: str, cap: list[dict] | None = None):
+    """Barre impilate per esame; la linea è il tempo disponibile."""
+    import altair as alt
+    df = pd.DataFrame(rows)
+    df["giorno"] = pd.to_datetime(df["giorno"])
+    ch = alt.Chart(df).mark_bar().encode(
+        x=alt.X("yearmonthdate(giorno):T", title=None, axis=alt.Axis(format="%d/%m")), y=alt.Y(f"sum({y}):Q", title=title),
+        color=alt.Color("esame:N", title=None, legend=alt.Legend(orient="top")),
+        tooltip=[alt.Tooltip("giorno:T", format="%d/%m"), "esame:N"] + [alt.Tooltip(f"{k}:Q", format=".1~f" if "pagine" in k else ".0f") for k in df.columns
+                                                                       if k not in ("giorno", "esame")])
+    if cap:
+        cd = pd.DataFrame(cap)
+        cd["giorno"] = pd.to_datetime(cd["giorno"])
+        ch = ch + alt.Chart(cd).mark_line(interpolate="step-after", strokeDash=[4, 3], color="gray").encode(
+            x="yearmonthdate(giorno):T", y="capacità:Q")
+    st.altair_chart(ch.properties(height=260), width="stretch")
+
+
+def exam_labels(exs: list[dict]) -> dict[int, str]:
+    """Nomi distinti anche se due esami si chiamano allo stesso modo."""
+    names = [e["name"] for e in exs]
+    return {e["id"]: e["name"] if names.count(e["name"]) == 1 else f"{e['name']} (n. {e['id']})" for e in exs}
+
+
+def page_all():
+    head("Tutti gli esami")
+    if msg := st.session_state.pop("last_done", None):
+        st.success(msg)
+    everyone = db.exams(con)
+    lab = exam_labels(everyone)
+    act = [e["id"] for e in multi.active(everyone, today())]
+    pick = st.multiselect("Esami da considerare", [e["id"] for e in everyone], default=act or [e["id"] for e in everyone],
+                          format_func=lab.get)
+    exs = [e for e in everyone if e["id"] in pick]
+    if not exs:
+        st.info("Scegli almeno un esame.")
+        return
+    t1, t2 = st.tabs(["Statistiche insieme", "Come dividere lo studio"])
+    with t1:
+        all_stats(exs, lab)
+    with t2:
+        all_advice(exs, lab)
+
+
+def all_stats(exs: list[dict], lab: dict[int, str]):
+    table, load, done, tot_rs = [], [], [], []
+    today_rev = today_new = today_min = today_pn = today_pr = 0
+    voti_all = []
+    for e in exs:
+        chs, ss = db.chapters(con, e["id"]), db.sessions(con, exam_id=e["id"])
+        w = float(e["options"].get("pesantezza", 1.0))
+        studied = [c for c in chs if c["due"]]
+        rs = [r for c in studied if (r := srs.retrievability(c["card_json"], today(), e["options"])) is not None]
+        voti = [s["voto"] for s in ss if s["voto"] is not None]
+        log = db.revlog(con, exam_id=e["id"])
+        tot_rs += rs
+        voti_all += voti
+        mins, pn, pr = 0, 0, 0
+        if not e["exam_date_d"] or e["exam_date_d"] > today():
+            q = db.queue(con, e["id"], e["options"])
+            mins = w * (sum(planner.review_minutes(c["text"]) for c in q["ripassi"])
+                        + sum(planner.est_minutes(c["text"]) for c in q["nuovi"]))
+            today_rev += len(q["ripassi"])
+            today_new += len(q["nuovi"])
+            today_min += mins
+            pn, pr = (sum(planner.page_count(c) for c in q[k]) for k in ("nuovi", "ripassi"))
+            today_pn += pn
+            today_pr += pr
+            for r in planner.forecast(chs, today(), e["exam_date_d"], opts=e["options"]):
+                load.append(exam_row(r["giorno"], lab[e["id"]], r["minuti"] * w, r["n_nuovi"], r["n_ripassi"],
+                                     r["p_nuove"], r["p_ripasso"]))
+        byday = {}
+        for r in log:
+            byday[r["day"]] = byday.get(r["day"], 0) + 1
+        done += [{"giorno": d, "esame": lab[e["id"]], "ripetizioni": n} for d, n in byday.items()]
+        table.append({"Esame": lab[e["id"]], "Data": e["exam_date_d"], "Studiati": len(studied), "Capitoli": len(chs),
+                      "Pagine": round(sum(c["pages"] or 0 for c in chs)) or None, "Ripetizioni": len(log),
+                      "Voto medio": round(sum(voti) / len(voti), 1) if voti else None,
+                      "Ricordo oggi": f"{sum(rs) / len(rs) * 100:.0f}%" if rs else "—", "Oggi": f"{planner.fmt_num(pn + pr)} pag. · {fmt_min(mins)}" if mins else "—"})
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Argomenti studiati", f"{sum(r['Studiati'] for r in table)}/{sum(r['Capitoli'] for r in table)}")
+    c2.metric("Ripetizioni registrate", sum(r["Ripetizioni"] for r in table))
+    c3.metric("Voto medio", f"{sum(voti_all) / len(voti_all):.1f}/30" if voti_all else "—")
+    c4.metric("Ricordo medio oggi", f"{sum(tot_rs) / len(tot_rs) * 100:.0f}%" if tot_rs else "—")
+    st.markdown(f"**Oggi in tutto:** {today_rev} ripassi e {today_new} argomenti nuovi, "
+                f"{planner.fmt_page_load(today_pn, today_pr)}, circa {fmt_min(today_min)}.")
+    st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch",
+                 column_config={"Data": st.column_config.DateColumn(format="DD/MM/YYYY")})
+    if load:
+        st.subheader("Carico in programma, esami sommati")
+        exam_load_chart(load, "al_load")
+        st.caption("Argomenti nuovi e ripassi già in programma. I ripassi futuri si aggiungono man mano che studi.")
+    if done:
+        st.subheader("Ripetizioni fatte")
+        exam_chart(done, "ripetizioni", "ripetizioni al giorno")
+
+
+def all_advice(exs: list[dict], lab: dict[int, str]):
+    st.caption("L'app simula giorno per giorno diversi modi di dividere il tuo tempo tra gli esami, ripassi compresi, e "
+               "stima quanto ricorderai il giorno di ciascuno. Non usa DeepSeek e non cambia nulla finché non lo applichi.")
+    exs = multi.active(exs, today())
+    if not exs:
+        st.info("Nessuno degli esami scelti ha una data futura.")
+        return
+    saved = next((e["options"]["combinato"] for e in exs if e["options"].get("combinato")), None) or {}
+    c1, c2 = st.columns(2)
+    hours = c1.number_input("Ore di studio in un giorno normale, per tutti gli esami insieme", 1.0, 14.0,
+                            float(saved.get("minuti", multi.DEFAULT_MINUTES)) / 60, 0.5, key="ma_hours")
+    final = c2.number_input("Ultimi giorni dedicati solo all'esame vicino", 0, 7, int(saved.get("finali", multi.FINAL_DAYS)),
+                            key="ma_final")
+    names = {v: k for k, v in multi.HEAVINESS.items()}
+    st.markdown("**Quanto è pesante ogni materia?** A parità di pagine, una materia più pesante richiede più tempo.")
+    weights = {}
+    for col, e in zip(st.columns(min(len(exs), 4)) * len(exs), exs):
+        cur = names.get(float(e["options"].get("pesantezza", 1.0)), "Normale")
+        weights[e["id"]] = multi.HEAVINESS[col.selectbox(lab[e["id"]], list(multi.HEAVINESS), key=f"ma_w{e['id']}",
+                                                         index=list(multi.HEAVINESS).index(cur))]
+    data = [multi.load_exam(con, e, weights[e["id"]]) for e in exs]
+    data = [d for d in data if d.topics]
+    lab = dict(lab)
+    guess = st.checkbox("Aggiungi un esame che non ho ancora caricato (stima)", key="ma_guess", value=False)
+    if guess:
+        c1, c2, c3, c4, c5 = st.columns(5)
+        gname = c1.text_input("Nome", "Neurologia", key="ma_gn")
+        gday = c2.date_input("Data", max(e["exam_date_d"] for e in exs) + timedelta(days=5),
+                             min_value=today() + timedelta(days=2), format="DD/MM/YYYY", key="ma_gd")
+        gpages = c3.number_input("Pagine", 10, 3000, 250, 10, key="ma_gp")
+        gtop = c4.number_input("Capitoli", 1, 200, 30, key="ma_gt")
+        gw = c5.selectbox("Pesantezza", list(multi.HEAVINESS), index=list(multi.HEAVINESS).index("Pesante"), key="ma_gw")
+        data.append(multi.estimated_exam(gname, gday, int(gtop), float(gpages), multi.HEAVINESS[gw], exs[0]["options"]))
+        lab[-1] = gname + " (stima)"
+    if len(data) < 2:
+        st.info("Serve un secondo esame con dei capitoli: crealo in «Nuovo esame», oppure spunta la casella qui sopra per "
+                "provare subito con una stima delle pagine.")
+        return
+    data.sort(key=lambda e: e.day)
+    minutes = hours * 60
+    sig = json.dumps(["pagine", minutes, final, today().isoformat(), [
+        [e.id, e.day.isoformat(), [[t.id, t.new_min, t.rev_min, t.card.to_json() if t.card else None, str(t.due)] for t in e.topics],
+         e.opts] for e in data]], default=str, sort_keys=True)
+    if st.session_state.get("ma_sig") != sig:
+        with st.spinner("Confronto le strategie…"):
+            st.session_state["ma_res"] = (multi.compare(data, today(), minutes, int(final)),
+                                          multi.minutes_needed(data, today(), int(final)))
+            st.session_state["ma_sig"] = sig
+    res, need = st.session_state["ma_res"]
+    best = next(i for i, r in enumerate(res) if r["consigliata"])
+    near = data[0]
+    others = " e ".join(lab[e.id] for e in data[1:])
+
+    def label(i):
+        s = res[i]["quota"]
+        txt = f"Prima {lab[near.id]}, poi il resto" if s == 0 else f"{100 - s * 100:.0f}% {lab[near.id]} · {s * 100:.0f}% {others}"
+        return txt + (" ⭐" if i == best else "")
+    st.subheader("Consiglio")
+    i = st.selectbox("Come dividere il tempo per gli argomenti nuovi (⭐ = consigliata)", range(len(res)), index=best,
+                     format_func=label, key=f"ma_s{hashlib.sha1(sig.encode()).hexdigest()[:8]}")
+    r = res[i]
+    missing = {e.id: len(e.topics) - r["coperti"][e.id] for e in data}
+    for e in data:
+        txt = f"**{lab[e.id]}** ({e.day.strftime('%d/%m')}): "
+        if missing[e.id]:
+            txt += f"studi {r['coperti'][e.id]} capitoli su {len(e.topics)}, **{missing[e.id]} restano fuori**"
+        else:
+            txt += "studi tutti i capitoli" + (f", prime ripetizioni finite il {r['fine'][e.id].strftime('%d/%m')}"
+                                               if r["fine"][e.id] else "")
+        st.markdown(f"- {txt}; ricordo stimato il giorno dell'esame {r['ricordo'][e.id] * 100:.0f}% del programma.")
+    if any(missing.values()):
+        st.error(f"Con {hours:g} ore al giorno non riesci a studiare tutto. "
+                 + (f"Servono circa **{need / 60:g} ore** in un giorno normale." if need else
+                    "Non bastano neanche 12 ore al giorno: conviene ridurre il programma, togliere giorni di riposo o spostare un esame."))
+        st.caption("I tempi sono stime: studio e prima ripetizione a voce di circa 5 pagine all'ora, poi i ripassi. Se sei più veloce, scegli "
+                   "una pesantezza minore.")
+    gap = (data[1].day - near.day).days
+    if r["quota"] and gap > 0:
+        st.markdown(f"Tra i primi due esami ci sono {gap} giorni: per questo {others} parte già prima del "
+                    f"{near.day.strftime('%d/%m')}." + (f" Negli ultimi {final} giorni prima di ogni esame ti dedichi solo a quello."
+                                                       if final else ""))
+    days = r["piano"]["giorni"]
+    exam_load_chart([exam_row(d["giorno"], lab[e.id], d["minuti"][e.id], d["nuovi"][e.id], d["ripassi"][e.id],
+                              d["p_nuove"][e.id], d["p_ripasso"][e.id]) for d in days for e in data], "ma_load",
+                    cap=[{"giorno": d["giorno"], "capacità": d["capacità"]} for d in days])
+    st.caption("Barre: studio e ripassi simulati. Linea (in «Tempo»): ore disponibili secondo il tuo calendario. Un capitolo lungo può "
+               "superarla: il tempo si recupera il giorno dopo.")
+    with st.expander("Confronto tra le strategie"):
+        st.dataframe(pd.DataFrame([{"Strategia": label(k)} | {f"Capitoli {lab[e.id]}": f"{x['coperti'][e.id]}/{len(e.topics)}" for e in data}
+                                   | {f"Ricordo {lab[e.id]}": f"{x['ricordo'][e.id] * 100:.0f}%" for e in data}
+                                   for k, x in enumerate(res)]), hide_index=True, width="stretch")
+        st.caption("Il ricordo è una stima FSRS con esiti tipici, contando zero i capitoli non studiati: serve a confrontare "
+                   "le strategie, non a prevedere il voto. Il consiglio non sacrifica mai l'esame più vicino: sceglie la divisione "
+                   "migliore tra quelle che gli costano al massimo 10 punti di ricordo.")
+    c1, c2 = st.columns(2)
+    if c1.button(":material/check_circle: Applica ai piani", type="primary", disabled=guess, key="ma_apply",
+                 help="Sposta le date degli argomenti mai studiati in tutti questi esami. Ripassi e progressi non cambiano. "
+                      "I capitoli che non ci stanno finiscono nell'ultimo giorno utile."):
+        for e in multi.combined(con, today()):             # un esame tolto dalla scelta esce dal piano combinato
+            if e["id"] not in weights:
+                db.update_exam(con, e["id"], options=dict(e["options"], combinato=None))
+        ids = {e.id for e in data}
+        for e in exs:
+            db.update_exam(con, e["id"], options=dict(e["options"], pesantezza=weights[e["id"]]))
+        n = multi.save(con, [db.exam(con, e["id"]) for e in exs if e["id"] in ids], today(), minutes, r["quota"], int(final))
+        st.session_state["last_done"] = (f"Piano combinato attivo: {n} date aggiornate. Se salti dei giorni o cambi il "
+                                         "calendario, i piani si riadattano insieme.")
+        st.rerun()
+    if guess:
+        st.caption("Con un esame stimato puoi solo confrontare: per applicare il piano carica prima le sue sbobine.")
+    if saved and c2.button("Torna ai piani separati", key="ma_leave"):
+        ids = [e["id"] for e in db.exams(con) if e["options"].get("combinato")]
+        multi.leave(con)
+        for k in ids:
+            adapt.adapt(con, k, today(), "piani separati")
+        st.session_state["last_done"] = "Ogni esame segue di nuovo il suo piano."
+        st.rerun()
+
+
+# ======================================================================== guida iniziale e aggiornamenti
+def page_guide(ex):
+    """Configurazione passo per passo: si apre da sola la prima volta e resta nel menu."""
+    ss = st.session_state
+    head("Guida iniziale", "Pochi minuti e sei pronto a ripetere. Puoi fermarti e riprendere quando vuoi.")
+    steps = {"Benvenuto": guide_welcome, "Chiave DeepSeek": guide_key, "Voce": guide_voice, "Primo esame": guide_exam,
+             "Ogni giorno": guide_daily} | ({"Aggiornamenti": guide_updates} if config.SHARED else {})
+    done = {"Chiave DeepSeek": has_key(), "Voce": bool(deepseek.setting("guida_voce")), "Primo esame": bool(ex)}
+    names = list(steps)
+    if "guide_go" in ss:                                 # i pulsanti Avanti e Indietro spostano il selettore
+        ss["guide_step"] = ss.pop("guide_go")
+    if ss.get("guide_step") not in names:
+        ss["guide_step"] = names[0]
+    cur = st.segmented_control("Passo", names, key="guide_step", label_visibility="collapsed", required=True, width="stretch",
+                               format_func=lambda n: (":material/check_circle: " if done.get(n) else "") + n)
+    with st.container(border=True, key="vetro_guida"):
+        steps[cur](ex)
+    i = names.index(cur)
+    a, _, b = st.columns([1, 2, 1])
+    if i and a.button("Indietro", icon=":material/arrow_back:", width="stretch"):
+        ss["guide_go"] = names[i - 1]
+        st.rerun()
+    if i + 1 < len(names):
+        if b.button("Avanti", type="primary", icon=":material/arrow_forward:", width="stretch"):
+            ss["guide_go"] = names[i + 1]
+            st.rerun()
+    elif b.button("Ho finito", type="primary", icon=":material/check:", width="stretch"):
+        deepseek.set_setting("guida_fatta", True)
+        goto("Oggi" if ex else "Nuovo esame")
+
+
+def guide_welcome(ex):
+    st.subheader("Come funziona")
+    st.markdown("Tu ripeti un capitolo a voce, come all'orale. L'app ti ascolta, confronta quello che dici con la sbobina, ti dà un "
+                "voto in trentesimi e decide quando fartelo ripassare.\n\n"
+                "- **La tua voce resta su questo computer.** Whisper la trascrive qui, senza mandarla a nessuno.\n"
+                "- **DeepSeek riceve solo testo**: la sbobina e la trascrizione. Per usarlo serve una chiave, che è il prossimo passo.\n"
+                "- **I tuoi esami e i tuoi progressi sono salvati qui**, non in un account online.")
+
+
+def guide_key(ex):
+    ss = st.session_state
+    st.subheader("La tua chiave DeepSeek")
+    st.markdown("DeepSeek è l'intelligenza artificiale che divide le sbobine in capitoli e valuta le ripetizioni. Si paga a consumo, "
+                "in genere pochi dollari per un intero esame, e il credito è solo tuo.\n\n"
+                "1. Crea un account su [platform.deepseek.com](https://platform.deepseek.com).\n"
+                "2. Ricarica un piccolo importo alla pagina [Top up](https://platform.deepseek.com/top_up).\n"
+                "3. Apri [API keys](https://platform.deepseek.com/api_keys), crea una chiave nuova e copiala subito: dopo non si vede più.\n"
+                "4. Incollala qui sotto.")
+    if msg := ss.pop("guide_msg", None):
+        st.success(msg)
+    if has_key():
+        st.markdown(":green-badge[:material/check_circle: Chiave salvata su questo computer]")
+    with st.expander("Cambia la chiave") if has_key() else st.container():
+        with st.form("guide_key", border=False):
+            key = st.text_input("Chiave", type="password", placeholder="sk-…", key=f"guide_key{ss.get('guide_kv', 0)}").strip()
+            go = st.form_submit_button("Verifica e salva", type="primary")
+        if go and not key:
+            st.warning("Incolla prima la chiave.")
+        elif go:
+            try:
+                with st.spinner("Controllo la chiave…"):
+                    credit = deepseek.check_key(key)
+            except Exception as e:
+                st.error(deepseek.explain_error(e))
+            else:
+                config.save_key(key)
+                ss["guide_kv"] = ss.get("guide_kv", 0) + 1
+                ss["guide_msg"] = "La chiave funziona ed è salvata." + (f" Credito: {credit}." if credit else "")
+                st.rerun()
+    st.caption("Non mandare la chiave a nessuno: chi ce l'ha può spendere il tuo credito.")
+
+
+def guide_model():
+    """Su Windows la voce si trascrive col processore: chi ha un computer lento può scegliere il modello leggero."""
+    if config.WHISPER_BACKEND == "mlx":
+        return
+    names = {"large-v3-turbo": "Preciso", "small": "Veloce, per computer lenti"}
+    cur = model_name()
+    new = st.segmented_control("Modello per la voce", list(names), default=cur if cur in names else None, format_func=names.get,
+                               help="Il preciso capisce meglio i termini medici. Passa al veloce se la trascrizione dura troppo.")
+    if new and new != cur:
+        deepseek.set_setting("whisper_model", new)
+        st.rerun()
+
+
+def guide_voice(ex):
+    st.subheader("Prova la voce")
+    if not model_ready():
+        guide_model()
+        st.markdown(f"Serve il modello che trascrive la voce: circa {'0,5' if model_name() == 'small' else '1,6'} GB, da scaricare una volta sola.")
+        if st.button("Scarica il modello", type="primary", icon=":material/download:"):
+            bar = st.progress(0.0, "Scarico il modello…")
+            try:
+                download_model(lambda f: bar.progress(f, f"Scarico il modello… {f * 100:.0f}%"))
+            except Exception:
+                st.error("Il download si è interrotto. Controlla la connessione e riprova: riprende da dove era.")
+            else:
+                st.rerun()
+        return
+    guide_model()
+    st.markdown("Premi il microfono, di' una frase e premi stop. La prima volta il computer chiede il permesso: scegli **Consenti**.")
+    audio = st.audio_input("Prova", label_visibility="collapsed", key="guide_rec")
+    if audio and st.button("Trascrivi la prova", type="primary"):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "prova.wav"
+            path.write_bytes(audio.getvalue())
+            try:
+                with st.spinner("Trascrivo… la prima volta ci mette un po' di più."):
+                    heard = transcribe(str(path)).text
+            except Exception as e:
+                st.error(f"La trascrizione non è riuscita: {e}")
+                return
+        if heard:
+            deepseek.set_setting("guida_voce", True)
+            st.success(f"Funziona. Ho sentito: «{heard}»")
+        else:
+            st.warning("Non ho sentito parole: avvicinati al microfono e riprova.")
+    with st.expander("Il microfono non parte?"):
+        if sys.platform == "win32":
+            st.markdown("Apri **Impostazioni di Windows → Privacy e sicurezza → Microfono** (su Windows 10: **Privacy → Microfono**) e attiva "
+                        "l'accesso al microfono, anche per le **app desktop**. Se avevi scelto Blocca, premi il lucchetto o i tre puntini in alto "
+                        "nella finestra e consenti il microfono. Poi chiudi e riapri l'app.")
+        else:
+            st.markdown("Apri **Impostazioni di Sistema → Privacy e sicurezza → Microfono**, attiva **Tutor AI**, poi chiudi e riapri l'app.")
+
+
+def guide_exam(ex):
+    st.subheader("Crea il primo esame")
+    st.markdown("Tieni pronti la **data dell'esame** e i **file delle sbobine** (PDF, Word o testo).\n\n"
+                "1. Scrivi il nome dell'esame e la data, e scegli quanti argomenti nuovi fare al giorno.\n"
+                "2. Segna i giorni in cui non studi: il piano ne tiene conto.\n"
+                "3. Carica le sbobine e premi **Analizza le sbobine con DeepSeek**: ti propone i capitoli.\n"
+                "4. Controlla l'elenco. Se qualcosa non va, scrivi la correzione a parole tue e fallo rifare.\n"
+                "5. Crea l'esame: il piano arriva fino alla data, con gli ultimi giorni solo per ripassare.")
+    if ex:
+        st.markdown(f":green-badge[:material/check_circle: Hai già l'esame «{ex['name']}»]")
+    if st.button("Vai a «Nuovo esame»", icon=":material/add_circle:"):
+        goto("Nuovo esame")
+
+
+def guide_daily(ex):
+    st.subheader("Una giornata tipo")
+    st.markdown("1. Apri **Oggi** e premi **Inizia la sessione**.\n"
+                "2. Argomento nuovo: leggi la sbobina, chiudila e ripeti a voce. Ripasso: ripeti subito, senza guardare.\n"
+                "3. Leggi voto, errori e concetti mancanti, poi scegli quanto è stato facile: l'app programma il prossimo ripasso.\n"
+                "4. In **Errori** ritrovi quello che hai sbagliato, come domande brevi.")
+    st.markdown("**Quando l'esame si avvicina**\n"
+                "- **Simulazione d'esame**: argomenti a sorpresa e domande di approfondimento.\n"
+                "- **Domande d'esame**: incolli quelle raccolte dai colleghi e i capitoli più chiesti salgono di priorità.\n"
+                "- **Scheda finale**: una pagina per capitolo da rileggere il giorno prima.")
+
+
+def guide_updates(ex):
+    ss = st.session_state
+    st.subheader("Ricevere gli aggiornamenti")
+    if release.url():
+        st.markdown("Non devi fare niente: una volta al giorno l'app controlla se c'è una versione nuova. Quando c'è, nel menu a sinistra "
+                    "compare **Aggiorna**. I tuoi esami e i tuoi ripassi restano al loro posto.")
+        if st.button("Controlla adesso"):
+            try:
+                up = release.available()
+            except (OSError, ValueError):
+                st.error("Non riesco a controllare: verifica la connessione a Internet e riprova.")
+            else:
+                ss["update"] = (today(), up)
+                ss["guide_upd"] = f"C'è la versione {up['versione']}: premi Aggiorna nel menu." if up else \
+                    f"Hai già l'ultima versione ({release.current()})."
+                st.rerun()
+        if msg := ss.pop("guide_upd", None):
+            st.success(msg)
+    else:
+        st.markdown("Quando esce una versione nuova riceverai un file: caricalo qui sotto. I tuoi esami e i tuoi ripassi restano al loro posto.")
+    with st.expander("Ho ricevuto il file dell'aggiornamento", expanded=not release.url()):
+        f = st.file_uploader(f"File «{release.ZIP}»", type=["zip"], key="guide_zip")
+        if f and st.button("Installa questo file"):
+            install_update(f.getvalue())
+
+
+def update_ready() -> dict | None:
+    """Versione nuova pubblicata online; controlla una volta al giorno per finestra."""
+    ss = st.session_state
+    if not release.url():
+        return None
+    if ss.get("update", (None,))[0] != today():
+        try:
+            ss["update"] = (today(), release.available())
+        except (OSError, ValueError):                    # senza rete: riprova domani, o dalla guida
+            ss["update"] = (today(), None)
+    return ss["update"][1]
+
+
+@st.dialog("Aggiornamento")
+def update_dialog(up: dict):
+    st.markdown(f"**Versione {up['versione']}**\n" + "\n".join(f"- {x}" for x in up.get("novita", [])))
+    st.caption("Esami, ripassi e chiave non cambiano. Se hai una registrazione aperta, finiscila prima.")
+    if st.button("Aggiorna e riapri", type="primary"):
+        try:
+            with st.spinner("Scarico l'aggiornamento…"):
+                data = release.download()
+        except OSError:
+            st.error("Il download non è riuscito: controlla la connessione e riprova.")
+        else:
+            install_update(data)
+
+
+def install_update(data: bytes):
+    try:
+        v = release.install(data)
+    except (release.UpdateError, OSError, SyntaxError) as e:
+        st.error(str(e))
+        return
+    st.success(f"Versione {v} installata: riapro il tutor.")
+    time.sleep(1.5)
+    release.restart()
+
+
+# ======================================================================== navigazione
+EXAM_PAGES = {"Oggi": page_today, "Ripeti": page_repeat, "Errori": page_mistakes, "Simulazione d'esame": page_oral,
+              "Piano": page_plan, "Argomenti": page_topics, "Domande d'esame": page_asked, "Scheda finale": page_sheets,
+              "Statistiche": page_stats, "Simulatore": page_simulator, "Tutti gli esami": lambda ex: page_all(), "Opzioni": page_options}
+OTHER_PAGES = {"Nuovo esame": lambda ex: page_new_exam(), "Consumo token": lambda ex: page_tokens(), "DeepSeek": page_deepseek,
+               "Guida iniziale": lambda ex: page_guide(ex)}
+MENU = {"Studio": {"Oggi": "today", "Ripeti": "mic", "Errori": "healing", "Simulazione d'esame": "school"},
+        "Preparazione": {"Piano": "calendar_month", "Argomenti": "library_books", "Domande d'esame": "quiz", "Scheda finale": "description"},
+        "Andamento": {"Statistiche": "trending_up", "Simulatore": "science", "Tutti gli esami": "explore"},
+        "Impostazioni": {"Opzioni": "tune", "Nuovo esame": "add_circle", "Consumo token": "toll", "DeepSeek": "smart_toy", "Guida iniziale": "rocket_launch"}}
+
+
+def open_page(name: str):
+    st.session_state["page"] = name
+
+
+def menu(pages: list[str], current: str, badges: dict[str, int]):
+    """Il menu laterale, a gruppi; accanto al nome il numero di cose da fare."""
+    with st.container(key="nav"):
+        for group, entries in MENU.items():
+            entries = {n: i for n, i in entries.items() if n in pages}
+            if entries:
+                st.caption(group)
+            for name, icon in entries.items():
+                st.button(name + (f" :red-badge[{badges[name]}]" if badges.get(name) else ""), icon=f":material/{icon}:", key=f"nav_{name}",
+                          type="primary" if name == current else "secondary", width="stretch", on_click=open_page, args=(name,))
+
+
+keep_new_exam_form()
+if "goto" in st.session_state:
+    st.session_state["page"] = st.session_state.pop("goto")
+
+exs = db.exams(con)
+with st.sidebar:
+    ex = None
+    if exs:
+        ids = [e["id"] for e in exs]
+        cur = st.session_state.get("exam_id")
+        eid = st.selectbox("Esame", ids, label_visibility="collapsed", index=ids.index(cur) if cur in ids else 0,
+                           format_func=lambda i: next(e["name"] for e in exs if e["id"] == i))
+        if eid != cur:
+            st.session_state.pop("pending", None)
+        st.session_state["exam_id"] = eid
+        ex = db.exam(con, eid)
+        if adapt.needs_daily_adapt(con, eid, today()):
+            r = adapt.adapt(con, eid, today(), "giorni saltati")
+            ex = db.exam(con, eid)
+            st.toast(f"Piano riadattato: {r['nuovi_spostati']} argomenti rimasti indietro ridistribuiti da oggi.")
+        st.caption(countdown(ex))
+        if len(multi.active(exs, today())) > 1 and not multi.combined(con, today()):
+            st.caption("Più esami in arrivo: vedi «Tutti gli esami».")
+    pages = (list(EXAM_PAGES) if ex else []) + list(OTHER_PAGES)
+    if st.session_state.get("page") not in pages:
+        st.session_state["page"] = pages[0] if ex or deepseek.setting("guida_fatta") else "Guida iniziale"
+    page = st.session_state["page"]
+    menu(pages, page, {"Errori": len(mistakes.queue(con, ex["id"], today()))} if ex else {})
+    st.divider()
+    cm = deepseek.current_model()
+    st.caption(("DeepSeek V4.1 Flash" if cm == "deepseek-flash" else cm) + f"  \nWhisper: {model_name()}"
+               + (f"  \nVersione {release.current()}" if config.SHARED else ""))
+    if config.SHARED and (up := update_ready()):
+        if st.button(f"Aggiorna alla versione {up['versione']}", type="primary", icon=":material/system_update_alt:", width="stretch"):
+            update_dialog(up)
+    if mc := st.session_state.get("model_check"):
+        (st.success if deepseek.is_v41_flash(mc) else st.warning)(f"Risponde: `{mc}`")
+    if not has_key():
+        st.warning("Manca la chiave DeepSeek: aggiungila in «Guida iniziale».")
+
+(EXAM_PAGES | OTHER_PAGES)[page](ex)

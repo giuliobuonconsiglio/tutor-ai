@@ -78,6 +78,7 @@ def _transcribe_faster(path: str) -> Transcript:
     segments, info = _faster_model[1].transcribe(
         path,
         language=config.WHISPER_LANGUAGE,
+        beam_size=1,                    # come mlx-whisper, e sul processore è molto più veloce
         word_timestamps=True,
         initial_prompt=FILLER_PROMPT,
         vad_filter=False,               # le pause ci servono: non tagliarle
@@ -149,6 +150,16 @@ def model_ready() -> bool:
         return False
 
 
+def _size(folder: Path) -> int:
+    total = 0
+    for f in folder.glob("*"):
+        try:
+            total += f.stat().st_size
+        except OSError:             # file temporaneo sparito mentre lo si guardava
+            pass
+    return total
+
+
 def download_model(progress: Callable[[float], None] = lambda f: None):
     """Scarica il modello (una volta sola); `progress` riceve la parte già scaricata, da 0 a 1."""
     from huggingface_hub import HfApi, constants, snapshot_download
@@ -157,7 +168,7 @@ def download_model(progress: Callable[[float], None] = lambda f: None):
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(snapshot_download, _repo())
         while not job.done():
-            progress(min(0.99, sum(f.stat().st_size for f in folder.glob("*")) / total if folder.exists() else 0))
+            progress(min(0.99, _size(folder) / total))
             time.sleep(0.5)
         job.result()
 

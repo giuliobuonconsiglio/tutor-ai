@@ -10,6 +10,12 @@ HOME = Path(os.environ["LOCALAPPDATA"]) / "Tutor AI"
 HERE = Path(__file__).resolve().parents[2]
 PYTHON = HOME / "ambiente/Scripts/python.exe"
 OUT = HERE / "esito"
+SPEECH = ("Ischemic stroke is caused by the sudden occlusion of a cerebral artery. The symptoms depend on the territory involved. "
+          "When the middle cerebral artery is occluded, the patient presents with weakness of the opposite face and arm. "
+          "If the dominant hemisphere is affected, there is also aphasia. The first examination is a computed tomography scan, "
+          "which rules out a hemorrhage. Within four and a half hours we can start intravenous thrombolysis. In selected patients "
+          "with large vessel occlusion, mechanical thrombectomy is performed. Secondary prevention includes antiplatelet drugs, "
+          "statins, control of blood pressure, and anticoagulants when there is atrial fibrillation.")
 
 
 def wait(what: str, test, seconds: int):
@@ -69,7 +75,7 @@ def main():
 
     speech = OUT / "voce.wav"
     powershell("Add-Type -AssemblyName System.Speech; $s=New-Object Speech.Synthesis.SpeechSynthesizer; "
-               f"$s.SetOutputToWaveFile('{speech}'); $s.Speak('" + "The patient has a stroke and needs a scan of the brain. " * 12 + "'); $s.Dispose()")
+               f"$s.SetOutputToWaveFile('{speech}'); $s.Speak('" + SPEECH + "'); $s.Dispose()")
     for model in ("small", "large-v3-turbo"):
         print(run(f"""
 import time

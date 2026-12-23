@@ -2,7 +2,7 @@
 
 ## ⬇️ Scarica
 
-| **[Scarica per Mac](https://github.com/giuliobuonconsiglio/tutor-ai/releases/latest/download/Tutor-AI-Mac.dmg)** | Per Windows: in arrivo |
+| **[Scarica per Mac](https://github.com/giuliobuonconsiglio/tutor-ai/releases/latest/download/Tutor-AI-Mac.dmg)** | **[Scarica per Windows](https://github.com/giuliobuonconsiglio/tutor-ai/releases/latest/download/Tutor-AI-Windows.exe)** |
 |---|---|
 | Chip Apple (M1 o successivo), macOS 15 o successivo | Windows 10 o 11 a 64 bit |
 

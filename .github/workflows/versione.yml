@@ -10,7 +10,7 @@ permissions:
 jobs:
   prepara:
     name: Prepara e prova su Mac
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

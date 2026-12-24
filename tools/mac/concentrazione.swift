@@ -407,7 +407,7 @@ final class Focus: NSObject {
             case "pausa": pause()
             case "riprendi": resume()
             case "fine": finish()
-            case "prova": if !running || phase == .paused { ring(limit: 8) }
+            case "prova": if phase != .calibrate { ring(limit: 8) }
             case "ferma_prova": alarm.hide()
             default: break
             }

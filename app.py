@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -935,7 +935,7 @@ def plan_management(ex):
         choice = st.radio("Cosa vuoi cancellare?", [
             "Solo il piano (date, priorità, note): argomenti e ripassi restano",
             "Piano e progressi: azzera ripassi e storico delle ripetizioni, restano gli argomenti",
-            "Tutto l'esame: argomenti, piano, ripassi e storico",
+            "Tutto l'esame: argomenti, piano, ripassi e storico (resta solo il conto anonimo dei ripassi, per adattarli a te)",
         ], key="del_choice")
         sure = st.checkbox("Confermo, l'operazione non si può annullare", key="del_sure")
         if st.button("Cancella", type="primary", disabled=not sure, key="del_go"):
@@ -1108,6 +1108,46 @@ def page_stats(ex):
             professor_questions(ex, by[cid], ev, s["id"])
 
 
+def memory_box():
+    """Ripassi adattati alla propria memoria: stato, calcolo e attivazione. Vale per tutti gli esami."""
+    with st.container(border=True, key="vetro_memoria"):
+        st.subheader("Ripassi adattati a te")
+        mine = memoria.saved()
+        if mine:
+            day = date.fromisoformat(mine["giorno"]).strftime("%d/%m/%Y")
+            st.markdown(f"**Attivi i tuoi parametri**, calcolati il {day} su {mine['ripassi']} ripassi.")
+        else:
+            st.markdown("**Attivi i parametri standard**, uguali per tutti.")
+        n = memoria.useful(memoria.histories(con))
+        if n < memoria.MIN_REVIEWS:
+            st.progress(n / memoria.MIN_REVIEWS, f"{n} ripassi utili su {memoria.MIN_REVIEWS}")
+            st.caption("Quando i ripassi saranno abbastanza, l'app potrà imparare da quelli quanto in fretta dimentichi. Con meno "
+                       "dati il calcolo non sarebbe affidabile. Contano i ripassi di tutti gli esami, anche di quelli eliminati, "
+                       "fatti almeno un giorno dopo il precedente.")
+        elif not memoria.available():
+            st.caption("Il calcolo dei parametri personali non è disponibile su questo computer: restano quelli in uso.")
+        elif (free := memoria.free_from([e["exam_date_d"] for e in db.exams(con)], today())) > today():
+            st.caption(f"I ripassi sono abbastanza ({n}), ma hai un esame vicino: per non cambiarti il ritmo adesso, "
+                       f"il calcolo si sblocca il {free.strftime('%d/%m/%Y')}.")
+        else:
+            st.caption(f"{n} ripassi utili. I parametri nuovi si attivano solo se prevedono meglio di quelli standard su argomenti "
+                       "tenuti da parte. Le date già fissate non si spostano. Basta rifarlo una volta al mese.")
+            if st.button("Ricalcola i miei parametri" if mine else "Calcola i miei parametri", type="primary"):
+                with st.spinner("Studio il tuo storico…"):
+                    res = memoria.compute(con, today())
+                if res["migliori"]:
+                    memoria.activate(con, res)
+                    st.session_state["last_done"] = "Parametri personali attivati: contano dalla prossima ripetizione."
+                else:
+                    st.session_state["last_done"] = ("Con i tuoi dati i parametri personali non prevedono meglio di quelli standard: "
+                                                     "non ho cambiato nulla.")
+                st.rerun()
+        if mine and st.button("Torna ai parametri standard"):
+            memoria.deactivate(con)
+            st.session_state["last_done"] = "Attivi di nuovo i parametri standard."
+            st.rerun()
+
+
 def page_options(ex):
     head("Opzioni dell'esame")
     if msg := st.session_state.pop("last_done", None):
@@ -1153,6 +1193,7 @@ def page_options(ex):
         if st.form_submit_button("Salva", type="primary"):
             db.update_exam(con, ex["id"], name=name, exam_date=ed, profile=prof, options=o)
             save_and_adapt(ex["id"], "opzioni modificate")
+    memory_box()
     calendar_editor(ex)
     with st.expander("Griglia di valutazione in uso"):
         p = evaluate.profile(RUBRIC, ex["profile"])

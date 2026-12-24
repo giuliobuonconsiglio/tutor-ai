@@ -3,14 +3,11 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from fsrs import Card, Scheduler
+from fsrs import Card
 
-_S = Scheduler()
+from .memoria import r_at
+
 STATE = {1: "Apprendimento", 2: "Ripasso", 3: "Riapprendimento"}
-
-
-def r_at(stability: float, days: float) -> float:
-    return (1 + _S._FACTOR * max(days, 0) / stability) ** _S._DECAY
 
 
 def difficulty_pct(d: float | None) -> float | None:

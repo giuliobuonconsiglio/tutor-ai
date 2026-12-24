@@ -130,6 +130,13 @@ CREATE TABLE IF NOT EXISTS focus (        -- sessioni di concentrazione, vedi co
     longest_s REAL NOT NULL DEFAULT 0,
     detail_json TEXT NOT NULL DEFAULT '{}'      -- tratti e motivi
 );
+CREATE TABLE IF NOT EXISTS revlog_archive (   -- review degli esami eliminati, per memoria.py
+    id INTEGER PRIMARY KEY,
+    chapter_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    kind TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS revlog_ch ON revlog(chapter_id, reviewed_at);
 """
 
@@ -260,6 +267,9 @@ def clear_plan(con, eid: int, reset_progress: bool = False):
 
 
 def delete_exam(con, eid: int):
+    """Elimina l'esame. Delle review restano solo giorno e tasto, senza testi: servono a memoria.py per i tuoi parametri."""
+    con.execute("INSERT INTO revlog_archive(chapter_id, day, rating, kind) SELECT r.chapter_id, r.day, r.rating, r.kind "
+                "FROM revlog r JOIN chapters c ON c.id=r.chapter_id WHERE c.exam_id=? ORDER BY r.reviewed_at, r.id", (eid,))
     con.execute("DELETE FROM exams WHERE id=?", (eid,))
     con.commit()
 
@@ -366,15 +376,15 @@ def apply_rating(con, session_id: int | None, cid: int, rating: int, card_json: 
 
 
 def log_review(con, ch: dict, session_id, rating: int, card_json: str, due: date, score, day: date):
-    from fsrs import Card, Scheduler
-    _S = Scheduler()
+    from fsrs import Card
+    from .memoria import r_at
     old = Card.from_json(ch["card_json"]) if ch["card_json"] else None
     new = Card.from_json(card_json)
     last = date.fromisoformat(ch["last_review"]) if ch["last_review"] else None
     elapsed = (day - last).days if last else None
     r = None
     if old is not None and old.stability:
-        r = (1 + _S._FACTOR * max(elapsed or 0, 0) / old.stability) ** _S._DECAY
+        r = r_at(old.stability, elapsed or 0)
     prev = con.execute("SELECT rating FROM revlog WHERE chapter_id=? ORDER BY reviewed_at DESC, id DESC LIMIT 1",
                        (ch["id"],)).fetchone()
     kind = "Nuovo" if ch["reps"] == 0 or old is None else ("Riapprendimento" if prev and prev["rating"] == 1 else "Ripasso")

@@ -17,7 +17,7 @@ from datetime import date, timedelta
 
 from fsrs import Card, Rating, Scheduler
 
-from . import agenda, db, planner
+from . import agenda, db, memoria, planner
 from .simulate import DEFAULT_FIRST, DEFAULT_RECALL, _dt, _pick
 
 HEAVINESS = {"Molto leggera": 0.6, "Leggera": 0.8, "Normale": 1.0, "Pesante": 1.5, "Molto pesante": 2.0}
@@ -83,7 +83,7 @@ def run(exams: list[Exam], today: date, minutes: float, share: float, final_days
     Ritorna date (id → giorno), giorni (minuti per esame), ricordo e copertura per esame."""
     rnd = random.Random(seed) if seed is not None else None
     exams = sorted(exams, key=lambda e: e.day)
-    sched = {e.id: Scheduler(desired_retention=float(e.opts.get("ritenzione_desiderata", 0.9)), learning_steps=(),
+    sched = {e.id: Scheduler(parameters=memoria.params(), desired_retention=float(e.opts.get("ritenzione_desiderata", 0.9)), learning_steps=(),
                              relearning_steps=(), maximum_interval=int(e.opts.get("intervallo_massimo", 180)),
                              enable_fuzzing=False) for e in exams}
     decks = {e.id: [Topic(t.id, t.new_min, t.rev_min, Card.from_dict(t.card.to_dict()) if t.card else None, t.due, t.pages)

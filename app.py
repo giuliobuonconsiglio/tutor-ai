@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -1638,6 +1638,8 @@ def oral_start(ex, by: dict, past: list[dict]):
                    + ("." if every else " o spunta la casella qui sopra."))
     st.caption("Escono più spesso i capitoli ad alta priorità, con voti bassi, che stai dimenticando o più chiesti all'esame. Puoi fermarti e "
                "riprendere quando vuoi: ogni risposta viene salvata.")
+    with st.container(key="vetro_voce", border=True):
+        voice_picker(ex, "inizio")
     if not has_key():
         st.warning("Serve la chiave DeepSeek.")
     if st.button(":material/casino: Inizia l'esame", type="primary", disabled=not tot or bool(short) or not has_key()):
@@ -1651,6 +1653,49 @@ def oral_start(ex, by: dict, past: list[dict]):
         db.update_exam(con, ex["id"], options=dict(ex["options"], simulazione={**saved, **choice}))
         db.add_oral(con, ex["id"], oral.new_state(drawn, follow))
         st.rerun()
+
+
+def voice_picker(ex: dict, where: str):
+    """Chi legge le domande: la scelta vale per tutte le simulazioni di questo esame."""
+    voices, now_ = voce.available(), voce.chosen(ex["options"])
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    pick = c1.selectbox("Voce del commissario", voices, voices.index(now_), format_func=voce.LABELS.get, key=f"vc_{where}{ex['id']}_{len(voices)}")
+    if pick != now_:
+        db.update_exam(con, ex["id"], options=dict(ex["options"], voce_commissario=pick))
+        st.rerun()
+    if c2.button(":material/volume_up: Prova", key=f"vp_{where}", disabled=pick == "no", width="stretch"):
+        with st.spinner("Preparo la voce…"):
+            path = voce.read(["Buongiorno, si accomodi. Mi parli dell'ictus ischemico: quali sono i criteri per la trombolisi?"], pick)
+        if path:
+            st.audio(str(path), autoplay=True)
+        else:
+            st.warning("Questa voce non funziona su questo computer: scegline un'altra.")
+    if not voce.natural_ready():
+        st.caption("La voce naturale (Kokoro) si scarica una volta sola, circa 500 MB, e poi funziona senza Internet.")
+        if st.button(":material/download: Scarica la voce naturale", key=f"vd_{where}"):
+            bar = st.progress(0.0, "Preparo i componenti…")
+            try:
+                voce.install(lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Download non riuscito: {e}")
+            else:
+                db.update_exam(con, ex["id"], options=dict(ex["options"], voce_commissario="nicola"))
+                st.rerun()
+
+
+def ask_aloud(ex: dict, state: dict, i: int, j: int):
+    """Legge la domanda j dell'argomento i e intanto prepara le prossime già note."""
+    voice = voce.chosen(ex["options"])
+    if voice == "no":
+        return
+    todo = [t["turni"][n]["domanda"] for k, t in enumerate(state["argomenti"]) for n in range(len(t["turni"]))
+            if (k, n) >= (i, j) and t["turni"][n]["risposta"] is None]
+    with st.spinner("Il commissario prende la parola…"):
+        path = voce.read(todo, voice) or (voce.read(todo, "computer") if voice != "computer" and voce.computer_voice() else None)
+    if path:
+        st.audio(str(path), autoplay=True)
+    else:
+        st.caption("La voce non è disponibile: leggi la domanda qui sopra.")
 
 
 def oral_run(ex, o: dict, by: dict):
@@ -1669,6 +1714,7 @@ def oral_run(ex, o: dict, by: dict):
                     + (f" · approfondimento {j} di {len(t['turni']) - 1}" if j else ""))
         with st.container(border=True):
             st.markdown(f"### {t['turni'][j]['domanda']}")
+            ask_aloud(ex, state, i, j)
         key = f"o{oid}_{i}_{j}"
         audio = audio_answer(key, "Premi il microfono, rispondi, poi premi stop")
         c1, c2 = st.columns([1, 1])
@@ -1733,6 +1779,9 @@ def oral_run(ex, o: dict, by: dict):
         ss["oral_id"] = oid
         st.rerun()
     st.divider()
+    if step == "rispondi":
+        with st.expander(":material/volume_up: Voce del commissario"):
+            voice_picker(ex, "corso")
     if st.button("Interrompi la simulazione", help="La simulazione finisce qui, senza voto."):
         db.update_oral(con, oid, status="interrotta")
         ss.pop("oral_err", None)

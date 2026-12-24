@@ -1363,3 +1363,48 @@ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
         ("Concentrato", 250), ("Non concentrato", 100), ("Pausa", 100), ("Concentrato", 150)]
     db.delete_exam(con, eid)
     assert len(f.sessions(con)) == 2
+
+
+# ------------------------------------------------------------------ voce del commissario
+def test_spoken_text():
+    from tutor import voce
+    s = voce.spoken
+    assert s("Mi parli di: Neurologia · Sclerosi laterale amiotrofica (SLA).") == "Mi parli di: Sclerosi laterale amiotrofica, sla."
+    assert s("Differenza tra SSRI e TAC?") == "Differenza tra esse esse erre i e tac?"
+    assert s("**Afasia di Wernicke** e/o disartria") == "Afasia di vèrniche e o disartrìa."
+    assert s("Il glioblastoma, la glicemia e l'ipotonia") == "Il ghlioblastoma, la glicemia e l'ipotonìa."
+    assert s("Afasia di Wernicke e ipotonia?", natural=False) == "Afasia di Wernicke e ipotonia?"
+
+
+def test_voice_choice(tmp_path, monkeypatch):
+    from tutor import voce
+    listing = "Alice               it_IT    # Ciao!\nEddy (Italian (Italy)) it_IT    # Ciao!\nDaniel  en_GB # Hello\n"
+    assert voce.mac_voice(listing) == "Alice" and voce.mac_voice("Daniel  en_GB # Hello") is None
+    assert voce.mac_voice(listing + "Emma (Premium)      it_IT    # Ciao!") == "Emma (Premium)"
+    monkeypatch.setattr(voce, "natural_ready", lambda: False)
+    monkeypatch.setattr(voce, "computer_voice", lambda: "Alice")
+    assert voce.available() == ["computer", "no"]
+    assert voce.chosen({"voce_commissario": "nicola"}) == "computer" and voce.chosen({"voce_commissario": "no"}) == "no"
+    monkeypatch.setattr(voce, "natural_ready", lambda: True)
+    assert voce.chosen({}) == "nicola"
+
+
+def test_voice_read(tmp_path, monkeypatch):
+    from tutor import voce
+    monkeypatch.setattr(voce, "CLIPS", tmp_path)
+    monkeypatch.setattr(voce, "computer_voice", lambda: "Alice")
+    made = []
+
+    def fake(texts, voice):
+        for t in texts:
+            made.append(t)
+            voce.clip(t, voice).write_bytes(b"RIFF")
+    monkeypatch.setattr(voce, "_synthesize", fake)
+    assert voce.read(["Uno?", "Due?"], "computer") == voce.clip("Uno?", "computer")
+    assert voce.read(["Uno?"], "computer") and made.count("Uno?") == 1         # già pronta: non si rifà
+    assert voce.read(["Uno?"], "no") is None
+
+    def broken(texts, voice):
+        raise RuntimeError("guasta")
+    monkeypatch.setattr(voce, "_synthesize", broken)
+    assert voce.read(["Tre?"], "computer") is None                             # la simulazione continua, solo scritta

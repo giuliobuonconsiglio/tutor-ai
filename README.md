@@ -251,6 +251,12 @@ detto; i giudizi arrivano solo alla fine. Voto unico = media dei voti degli argo
 lode solo se la meritano tutti. Ogni risposta è salvata: puoi interrompere e riprendere. I ripassi non cambiano, a meno
 che tu prema **Usa i risultati come ripassi**.
 
+**La voce del commissario.** Le domande della simulazione vengono lette ad alta voce; si sceglie la voce nella pagina della
+simulazione. Su Mac c'è subito quella del sistema; la voce naturale ([Kokoro](https://github.com/hexgrad/kokoro), modello
+Apache 2.0, eseguito con [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx), MIT; la pronuncia usa espeak-ng e phonemizer, GPL 3)
+si scarica una volta con il pulsante apposito, in un ambiente separato (cartella `voce/`), e funziona senza Internet. Le sigle e i nomi stranieri si correggono in `tutor/voce.py`
+(`WORDS` e `NAMES`).
+
 Se l'esame è un blocco di più materie scegli, per ciascuna, quanti argomenti estrarre e quante domande di approfondimento
 fare (0 = la materia non esce); la scelta resta salvata per quell'esame e alla fine vedi anche la media per materia. La
 materia è la parte del titolo prima di « · » (es. «Neurochirurgia · Idrocefalo»), che puoi correggere in 📚 Argomenti.

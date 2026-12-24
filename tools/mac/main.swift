@@ -176,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         web.isHidden = true
         window.contentView!.addSubview(web)
         spinner.style = .spinning
+        spinner.isDisplayedWhenStopped = false      // altrimenti resta fermo sopra la pagina
         spinner.startAnimation(nil)
         label.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [spinner, label])

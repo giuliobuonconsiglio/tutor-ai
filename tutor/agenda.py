@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 LEVELS = ("normale", "ridotto", "riposo")
+FINAL_WINDOW = 7   # giorni prima dell'esame in cui cade il ripasso finale
 WEEKDAYS = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"]
 
 
@@ -44,10 +45,19 @@ def study_days(start: date, end: date, opts: dict) -> list[date]:
             if not is_rest(start + timedelta(days=i), opts)]
 
 
+def final_done(last: date, due: date, exam: date | None, final_window: int = FINAL_WINDOW) -> bool:
+    """Vero se prima dell'esame non serve un altro ripasso: l'ultimo è recente e il prossimo cadrebbe dopo l'esame."""
+    return bool(exam and due >= exam and (exam - last).days <= final_window)
+
+
 def place(due: date, today: date, exam: date | None, opts: dict, load: dict[date, int] | None = None,
-          interval: int = 1, final_window: int = 4) -> date:
+          interval: int = 1, final_window: int = FINAL_WINDOW) -> date:
     """Sceglie il giorno del ripasso vicino a `due`: mai prima di domani, mai nei giorni di riposo,
-    mai dopo l'esame; tra i giorni possibili preferisce quello con meno carico rispetto alla capacità."""
+    mai dopo l'esame; tra i giorni possibili preferisce quello con meno carico rispetto alla capacità.
+    interval: giorni tra l'ultima ripetizione e `due`. Se `due` supera l'esame c'è un solo ripasso finale, negli ultimi
+    `final_window` giorni: chi è già stato ripetuto in quei giorni è a posto e tiene la sua data, dopo l'esame."""
+    if final_done(due - timedelta(days=interval), due, exam, final_window):
+        return due
     load = load or {}
     lo = today + timedelta(days=1)
     hi = exam - timedelta(days=1) if exam and exam > lo else None

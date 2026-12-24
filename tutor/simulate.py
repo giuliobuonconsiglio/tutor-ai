@@ -13,6 +13,7 @@ La media su più ripetizioni della simulazione rende le curve stabili.
 from __future__ import annotations
 
 import random
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
@@ -36,13 +37,6 @@ class SimCard:
 
 def _dt(d: date) -> datetime:
     return datetime.combine(d, time(12), tzinfo=timezone.utc)
-
-
-def _clip(due: date, d: date, exam: date | None) -> date:
-    """Come nell'app: nessun ripasso dopo l'esame (cade nell'ultimo giorno utile prima)."""
-    if exam and due >= exam:
-        return max(d + timedelta(days=1), exam - timedelta(days=1))
-    return due
 
 
 def rating_probs(revlog: list[dict]) -> tuple[dict[int, float], dict[int, float]]:
@@ -81,6 +75,16 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
         deck = [SimCard(c.cid, Card.from_dict(c.card.to_dict()) if c.card else None, c.due, c.new_min, c.rev_min, c.pages)
                 for c in cards]
         acc = 0.0
+        load = Counter(c.due for c in deck if c.due)
+
+        def review(c: SimCard, rating: int, d: date):
+            """Ripete l'argomento e fissa il ripasso successivo come fa l'app (srs.review)."""
+            if c.due:
+                load[c.due] -= 1
+            c.card, _ = sched.review_card(c.card or Card(), Rating(rating), _dt(d))
+            due = d + timedelta(days=1) if rating == 1 else c.card.due.date()
+            c.due = agenda.place(due, d, exam, cal, load, (due - d).days)
+            load[c.due] += 1
         for i in range(days):
             d = start + timedelta(days=i)
             f = agenda.factor(d, cal)
@@ -92,8 +96,7 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
                 for c in due[:max(1, round(max_reviews * f))]:
                     r = sched.get_card_retrievability(c.card, _dt(d))
                     rating = _pick(recall_probs, rnd) if rnd.random() < r else 1
-                    c.card, _ = sched.review_card(c.card, Rating(rating), _dt(d))
-                    c.due = _clip(d + timedelta(days=1) if rating == 1 else c.card.due.date(), d, exam)
+                    review(c, rating, d)
                     row["ripassi"] += 1 / runs
                     row["dimenticati"] += (rating == 1) / runs
                     row["minuti"] += c.rev_min / runs
@@ -101,8 +104,7 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
                 acc += new_per_day * f
                 for c in [c for c in deck if c.card is None][:int(acc + 1e-9)]:
                     rating = _pick(first_probs, rnd)
-                    c.card, _ = sched.review_card(Card(), Rating(rating), _dt(d))
-                    c.due = _clip(d + timedelta(days=1) if rating == 1 else c.card.due.date(), d, exam)
+                    review(c, rating, d)
                     acc -= 1
                     row["nuovi"] += 1 / runs
                     row["minuti"] += c.new_min / runs

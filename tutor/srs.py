@@ -5,7 +5,7 @@ Ogni capitolo è una "carta". Dopo la ripetizione si sceglie Di nuovo / Difficil
 - nessun passo di apprendimento in minuti: un capitolo si ripete al massimo una volta al giorno;
 - "Di nuovo" → si ripete domani;
 - con una data d'esame, nessun ripasso viene fissato dopo l'esame: se l'intervallo la supera,
-  il ripasso cade negli ultimi giorni prima dell'esame, nel giorno meno carico;
+  il ripasso cade nell'ultima settimana prima dell'esame, nel giorno meno carico, una volta sola;
 - i ripassi non cadono mai nei giorni di riposo del calendario e si spostano verso i giorni meno
   carichi rispetto alla capacità (i giorni "ridotti" ne ricevono meno), come gli Easy Days di Anki.
 """
@@ -18,7 +18,6 @@ from fsrs import Card, Rating, Scheduler
 from . import agenda
 
 RATINGS = {1: "Di nuovo", 2: "Difficile", 3: "Bene", 4: "Facile"}
-FINAL_WINDOW = 4  # giorni prima dell'esame in cui far cadere i ripassi "tagliati"
 
 
 def suggested_rating(total: float) -> int:
@@ -58,7 +57,7 @@ def review(card_json: str | None, rating: int, today: date, opts: dict,
     if rating == 1:
         due = today + timedelta(days=1)
     interval = (due - today).days
-    due = agenda.place(due, today, exam_date, opts, load, interval, FINAL_WINDOW)
+    due = agenda.place(due, today, exam_date, opts, load, interval)
     card.due = _dt(due)
     return card.to_json(), due
 

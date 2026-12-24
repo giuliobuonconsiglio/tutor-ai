@@ -124,8 +124,8 @@ aggiungere interi intervalli (viaggi, tirocinio, altri esami) e modificarli in t
 
 Usa **FSRS**, lo stesso algoritmo di Anki moderno (libreria `fsrs`), adattato agli argomenti orali:
 nessun passo in minuti (un argomento si ripete al massimo una volta al giorno), "Di nuovo" = domani, e
-**nessun ripasso viene fissato dopo l'esame**: se l'intervallo la supererebbe, il ripasso cade negli ultimi
-4 giorni prima dell'esame, nel giorno meno carico.
+**nessun ripasso viene fissato dopo l'esame**: se l'intervallo la supererebbe, il ripasso cade
+nell'ultima settimana prima dell'esame, nel giorno meno carico, e una volta sola per argomento.
 
 ## Griglie d'esame (`rubric.json`)
 

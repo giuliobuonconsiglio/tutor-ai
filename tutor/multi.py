@@ -94,8 +94,8 @@ def run(exams: list[Exam], today: date, minutes: float, share: float, final_days
     def review(e: Exam, t: Topic, d: date, rating: int):
         t.card, _ = sched[e.id].review_card(t.card or Card(), Rating(rating), _dt(d))
         due = d + timedelta(days=1) if rating == 1 else max(t.card.due.date(), d + timedelta(days=1))
-        if due >= e.day:            # come nell'app: l'ultimo ripasso cade nei giorni prima dell'esame
-            due = max(d + timedelta(days=1), e.day - timedelta(days=1 + abs(t.id) % 3))
+        if due >= e.day and not agenda.final_done(d, due, e.day):   # come nell'app: un ripasso finale nell'ultima settimana
+            due = max(d + timedelta(days=1), e.day - timedelta(days=1 + abs(t.id) % agenda.FINAL_WINDOW))
         t.due = due
 
     d = today

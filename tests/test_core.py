@@ -133,13 +133,28 @@ def test_srs_never_after_exam():
     d0, exam = date(2026, 1, 10), date(2026, 1, 20)
     opts = dict(db.DEFAULT_OPTIONS, fuzz=False)
     card = None
-    for _ in range(3):
-        card, due = srs.review(card, 4, d0, opts, exam)
-        assert due < exam
+    card, due = srs.review(card, 4, d0, opts, exam)
+    assert due < exam
     # bilanciamento: sceglie il giorno meno carico nella finestra finale
     load = {date(2026, 1, 19): 5, date(2026, 1, 18): 5, date(2026, 1, 17): 0, date(2026, 1, 16): 5}
     _, due = srs.review(card, 4, d0, opts, exam, load)
     assert due == date(2026, 1, 17)
+
+
+def test_one_final_review_and_no_spike_before_exam():
+    from tutor import simulate
+    exam = date(2026, 2, 14)
+    opts = dict(db.DEFAULT_OPTIONS, fuzz=False, livelli_settimana={str(i): "normale" for i in range(7)})
+    card, due = srs.review(None, 4, exam - timedelta(days=10), opts, exam)
+    assert exam - timedelta(days=7) <= due < exam                 # ripasso finale nell'ultima settimana…
+    card, after = srs.review(card, 3, due, opts, exam)
+    assert after >= exam                                          # …e poi basta
+    assert srs.review(card, 1, due, opts, exam)[1] == due + timedelta(days=1)     # «Di nuovo» torna domani
+    cards = [simulate.SimCard(i, None, None, 20, 8) for i in range(58)]
+    rows = simulate.run(cards, date(2026, 1, 5), 40, opts, 4, 200, 0.85, 180, exam=exam)
+    study = max(r["ripassi"] + r["nuovi"] for r in rows[:-7])
+    assert max(r["ripassi"] for r in rows[-7:]) <= study * 1.5
+    assert sum(r["ripassi"] for r in rows[-7:]) <= 58 * 1.5
 
 
 # ------------------------------------------------------------------ piano
@@ -335,6 +350,9 @@ def test_reviews_never_on_rest_days():
     day = d0
     while day < exam - timedelta(days=1):
         card, due = srs.review(card, 3, day, CAL, exam)
+        if (exam - day).days <= agenda.FINAL_WINDOW:      # ripasso finale fatto: il prossimo è dopo l'esame
+            assert due >= exam
+            break
         assert not agenda.is_rest(due, CAL) and due < exam
         day = due
     # "Di nuovo" il sabato → domani sarebbe domenica (riposo) → lunedì

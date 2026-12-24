@@ -568,7 +568,7 @@ def reader_box(files: list[tuple[str, bytes]]):
         return
     with st.expander(":material/document_scanner: Leggi anche scansioni, tabelle e PowerPoint (facoltativo)", expanded=bool(scans)):
         st.caption("Un componente in più, Docling, riconosce il testo delle pagine scansionate, ricostruisce le tabelle dei PDF e apre i "
-                   "PowerPoint. Lavora sul tuo computer. Scarica circa 0,7 GB una volta sola e ne occupa circa 1,5. Vale per le "
+                   "PowerPoint. Lavora sul tuo computer. Scarica circa 0,7 GB una volta sola e ne occupa meno di 2. Vale per le "
                    "sbobine che carichi da adesso: gli esami già creati non cambiano.")
         if st.button("Installa", type="primary", icon=":material/download:", key="reader_go"):
             bar = st.progress(0.0, "Comincio… Resta su questa pagina finché non ha finito.")

@@ -117,6 +117,19 @@ CREATE TABLE IF NOT EXISTS sheets (       -- schede dell'ultimo giorno, vedi she
     sig TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS focus (        -- sessioni di concentrazione, vedi concentrazione.py
+    id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL UNIQUE,
+    exam_id INTEGER REFERENCES exams(id) ON DELETE SET NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    focused_s REAL NOT NULL,
+    distracted_s REAL NOT NULL,
+    paused_s REAL NOT NULL DEFAULT 0,
+    distractions INTEGER NOT NULL DEFAULT 0,
+    longest_s REAL NOT NULL DEFAULT 0,
+    detail_json TEXT NOT NULL DEFAULT '{}'      -- tratti e motivi
+);
 CREATE INDEX IF NOT EXISTS revlog_ch ON revlog(chapter_id, reviewed_at);
 """
 

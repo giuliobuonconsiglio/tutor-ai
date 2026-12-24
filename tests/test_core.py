@@ -1302,3 +1302,46 @@ def test_windows_update_is_applied_by_the_launcher(tmp_path, monkeypatch):
     assert (home / "programma.vecchio/VERSIONE").read_text() == "900" and not (home / "programma.nuovo").exists()
     avvia.apply_update()                            # niente da fare
     assert release.current() == 901
+
+
+def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
+    import time
+    from tutor import concentrazione as f, deepseek
+    monkeypatch.setenv("TUTOR_CONCENTRAZIONE", str(tmp_path / "conc"))
+    monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "settings.json")
+    con = db.connect(tmp_path / "t.db")
+    eid = db.add_exam(con, "Neuro", date(2027, 1, 27), "clinico")
+    # file e scelte
+    assert f.add_file("video", "../../mio: video.MP4", b"a") == "mio_ video.mp4" and f.add_file("video", "mio: video.mp4", b"b") == "mio_ video (2).mp4"
+    with pytest.raises(ValueError):
+        f.add_file("video", "x.exe", b"")
+    f.save_options(avviso="video")
+    assert len(f.for_app(f.options())["file"]) == 2
+    f.save_options(scelte={"video": "mio_ video.mp4"})
+    cid = f.send("avvia", eid)
+    cmd = json.loads((tmp_path / "conc/comando.json").read_text())
+    assert cmd["id"] == cid and cmd["esame"] == eid and [Path(x).name for x in cmd["opzioni"]["file"]] == ["mio_ video.mp4"]
+    # stato vecchio = app chiusa
+    (tmp_path / "conc/stato.json").write_text(json.dumps({"fase": "attivo", "aggiornato": time.time() - 60}))
+    assert f.state()["fase"] == "fermo"
+    # sessioni: finita, in corso, di un esame cancellato, rovinata
+    d = tmp_path / "conc/sessioni"
+    d.mkdir()
+    base = {"esame": eid, "inizio": "2026-12-24T10:00:00", "fine": "2026-12-24T10:10:00", "concentrato": 400.0, "distratto": 100.0, "pausa": 100.0,
+            "distrazioni": 2, "piu_lungo": 250.0, "motivi": {"giu": 80.0, "assente": 20.0}, "tratti": [[0, "c"], [250, "d"], [350, "p"], [450, "c"]],
+            "durata": 600.0, "finita": True}
+    for name, extra in {"a": {}, "b": {"finita": False}, "c": {"esame": 99, "inizio": "2026-12-23T10:00:00"}}.items():
+        (d / f"{name}.json").write_text(json.dumps(base | {"id": name} | extra))
+    (d / "z.json").write_text("{")
+    assert f.collect(con) == 2 and (d / "b.json").exists() and not (d / "a.json").exists()
+    ss = f.sessions(con)
+    assert len(ss) == 2 and len(f.sessions(con, eid)) == 1 and ss[1]["exam_id"] is None
+    t = f.totals(ss)
+    assert (t["concentrato"], t["distratto"], t["quota"], t["piu_lungo"]) == (800, 200, 0.8, 250)
+    days = f.by_day(ss, date(2026, 12, 24), 7)
+    assert len(days) == 7 and days[-1]["concentrato"] == 400 and days[0]["concentrato"] == 0
+    assert list(f.reasons(ss).items())[0] == ("Sguardo in basso", 160)
+    assert [(x["stato"], (x["fine"] - x["inizio"]).seconds) for x in f.timeline(ss[0])] == [
+        ("Concentrato", 250), ("Non concentrato", 100), ("Pausa", 100), ("Concentrato", 150)]
+    db.delete_exam(con, eid)
+    assert len(f.sessions(con)) == 2

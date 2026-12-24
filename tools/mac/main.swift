@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var home: URL?
     var quitting = false
     var saved: [ObjectIdentifier: URL] = [:]
+    var focus: Focus?               // sessioni di concentrazione, vedi concentrazione.swift
 
     // MARK: avvio e chiusura
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -30,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ note: Notification) {
         quitting = true
+        focus?.finish()
         try? keepAlive.fileHandleForWriting.close()
         if server.isRunning { server.terminate() }
     }
@@ -64,7 +66,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func serve(python: URL, program: URL, shared: URL? = nil) {
-        run(python, [program.appendingPathComponent("tools/mac/serve.py").path], env: shared.map { ["TUTOR_HOME": $0.path] } ?? [:]) { status in
+        var env = shared.map { ["TUTOR_HOME": $0.path] } ?? [:]
+        let folder = (shared ?? program).appendingPathComponent("data/concentrazione")
+        env["TUTOR_CONCENTRAZIONE"] = folder.path           // dice alla pagina che questa app sa usare la webcam
+        if focus == nil {
+            focus = Focus(folder: folder)
+            focus?.recording = { [weak self] in self?.web.microphoneCaptureState == .active }
+            focus?.openWindow = { [weak self] in
+                self?.window.deminiaturize(nil)
+                self?.window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+        run(python, [program.appendingPathComponent("tools/mac/serve.py").path], env: env) { status in
             if status == 75 {                       // aggiornamento installato: si riparte con il programma nuovo
                 self.web.isHidden = true
                 self.label.stringValue = "Riapro il tutor aggiornato…"
@@ -315,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 }
 
+if let i = CommandLine.arguments.firstIndex(of: "--prova-concentrazione") { focusSelfTest(Array(CommandLine.arguments[(i + 1)...])) }
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

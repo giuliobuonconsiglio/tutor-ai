@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -2540,13 +2540,236 @@ def install_update(data: bytes):
     release.restart()
 
 
+# ================================================================ concentrazione
+FOCUS_COLORS = {"Concentrato": "#008bab", "Non concentrato": "#d07a22", "Pausa": "#8f8c87"}
+
+
+def page_focus(ex):
+    head("Concentrazione", "La webcam controlla se stai guardando lo schermo, misura il tempo e ti richiama quando ti distrai.")
+    if (n := concentrazione.collect(con)) and st.session_state.pop("focus_end", None):
+        st.success("Sessione salvata: la trovi in «Statistiche».")
+    t1, t2 = st.tabs([":material/visibility: Sessione", ":material/bar_chart: Statistiche"])
+    with t1:
+        if concentrazione.available():
+            focus_live(ex["id"])
+            focus_options()
+        else:
+            st.info("Per usare la webcam apri il tutor dall'app **Tutor AI** aggiornata: dal browser e dalle versioni precedenti dell'app non si può. "
+                    "Se hai già aggiornato, chiudi e riapri l'app."
+                    + (" La webcam richiede anche l'app nuova: scaricala da GitHub e sostituisci quella in Applicazioni." if config.SHARED else ""))
+    with t2:
+        focus_stats(ex)
+
+
+def fmt_clock(s: float) -> str:
+    s = int(s)
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def fmt_span(s: float) -> str:
+    return fmt_min(s / 60) if s >= 60 else f"{round(s)} s"
+
+
+def focus_send(action: str, exam_id: int | None = None):
+    if not concentrazione.wait(concentrazione.send(action, exam_id)):
+        st.session_state["focus_msg"] = "L'app non risponde: chiudila e riaprila."
+
+
+@st.fragment(run_every=1)
+def focus_live(eid: int):
+    s = concentrazione.state()
+    phase, ss = s["fase"], st.session_state
+    was, ss["focus_phase"] = ss.get("focus_phase"), phase
+    if was not in (None, "fermo", "errore", "permesso") and phase in ("fermo", "errore"):       # finita, anche dalla barra dei menu
+        ss["focus_end"] = True
+        st.rerun(scope="app")
+    if msg := ss.pop("focus_msg", None):
+        st.error(msg)
+    with st.container(key="vetro_sguardo", border=True):
+        if phase in ("fermo", "errore"):
+            if phase == "errore":
+                st.error(s.get("messaggio") or "La webcam non è partita.")
+            a, b = st.columns([3, 1.2], vertical_alignment="center")
+            a.markdown("### Pronto a studiare?\nAll'inizio guarda lo schermo per qualche secondo: l'app impara la tua posizione. Poi puoi "
+                       "anche passare a un'altra app, la misura continua.")
+            b.button("Inizia", type="primary", icon=":material/play_arrow:", width="stretch", on_click=focus_send, args=("avvia", eid))
+        elif phase == "permesso":
+            st.markdown("### Il Mac ti chiede il permesso\nPremi **Consenti** nella finestra che è comparsa, così l'app può usare la webcam.")
+            st.button("Annulla", on_click=focus_send, args=("fine",))
+        elif phase == "calibra":
+            st.markdown("### Guarda lo schermo…\nSiediti come quando studi e leggi questa riga: bastano pochi secondi.")
+            st.button("Annulla", on_click=focus_send, args=("fine",))
+        else:
+            title = {"pausa": "In pausa", "lontano": "In pausa: non ti vedo da un po'"}.get(phase) or \
+                ("Stai ripetendo a voce" if s.get("registra") else "Concentrato" if s["concentrato"] else "Ti sei distratto")
+            icon = "pause_circle" if phase != "attivo" else "mic" if s.get("registra") else "visibility" if s["concentrato"] else "visibility_off"
+            why = concentrazione.REASONS.get(s.get("motivo"), "") if phase == "attivo" and not s["concentrato"] else ""
+            st.markdown(f"### :material/{icon}: {title}" + (f"\n{why}." if why else ""))
+            c = st.columns(3)
+            c[0].metric("Concentrato", fmt_clock(s["tempo_concentrato"]))
+            c[1].metric("Non concentrato", fmt_clock(s["tempo_distratto"]))
+            c[2].metric("Distrazioni", s["distrazioni"])
+            a, b, _ = st.columns([1, 1, 1])
+            if phase == "pausa":
+                a.button("Riprendi", type="primary", icon=":material/play_arrow:", width="stretch", on_click=focus_send, args=("riprendi",))
+            else:
+                a.button("Pausa", icon=":material/pause:", width="stretch", on_click=focus_send, args=("pausa",))
+            b.button("Termina", icon=":material/stop:", width="stretch", on_click=focus_send, args=("fine",))
+        if phase != "errore" and s.get("messaggio"):
+            st.warning(s["messaggio"])
+
+
+def focus_changed(name: str, key: str):
+    """Un'opzione è cambiata: vale subito, anche a sessione aperta."""
+    concentrazione.save_options(**{name: st.session_state[key]})
+    concentrazione.send("opzioni")
+
+
+def focus_pick(kind: str, key: str):
+    o = concentrazione.options()
+    concentrazione.save_options(scelte=o["scelte"] | {kind: st.session_state[key]})
+    concentrazione.send("opzioni")
+
+
+def focus_options():
+    o, ss = concentrazione.options(), st.session_state
+    st.subheader("Quando ti distrai")
+    with st.container(key="vetro_avviso", border=True):
+        kind = st.segmented_control("Che cosa succede", list(concentrazione.ALERTS), default=o["avviso"], format_func=concentrazione.ALERTS.get,
+                                    key="fo_avviso", required=True, label_visibility="collapsed", on_change=focus_changed, args=("avviso", "fo_avviso"))
+        if kind == "nessuno":
+            st.caption("L'app conta il tempo e basta.")
+        else:
+            files = concentrazione.library(kind)
+            word = {"meme": "un'immagine", "video": "un video", "suoneria": "una suoneria"}[kind]
+            if files:
+                names = ([None] if kind != "suoneria" else []) + list(files)
+                cur = o["scelte"].get(kind)
+                a, b, c = st.columns([4, 1.1, 0.6], vertical_alignment="bottom")
+                name = a.selectbox({"meme": "Meme", "video": "Video", "suoneria": "Suoneria"}[kind], names, index=names.index(cur) if cur in names else 0,
+                                   format_func=lambda n: n or "Uno a caso ogni volta", key=f"fo_file_{kind}_{ss.get('fo_n', 0)}",
+                                   on_change=focus_pick, args=(kind, f"fo_file_{kind}_{ss.get('fo_n', 0)}"))
+                b.button("Prova", icon=":material/play_arrow:", width="stretch", on_click=focus_send, args=("prova",))
+                if name and concentrazione.is_mine(files[name]) and c.button("", icon=":material/delete:", key="fo_del", help=f"Togli «{name}»", width="stretch"):
+                    concentrazione.remove_file(files[name])
+                    ss["fo_n"] = ss.get("fo_n", 0) + 1
+                    concentrazione.send("opzioni")
+                    st.rerun()
+            elif kind == "meme":
+                st.caption("Finché non aggiungi le tue immagini compare un cartello: «Torna sulla sbobina!».")
+                st.button("Prova", icon=":material/play_arrow:", on_click=focus_send, args=("prova",))
+            else:
+                st.caption("Aggiungi il video che vuoi far partire.")
+            up = st.file_uploader(f"Aggiungi {word} dal tuo Mac", type=concentrazione.TYPES[kind], key=f"fo_up_{kind}_{ss.get('fo_n', 0)}")
+            if up:
+                name = concentrazione.add_file(kind, up.name, up.getvalue())
+                concentrazione.save_options(scelte=o["scelte"] | {kind: name})
+                concentrazione.send("opzioni")
+                ss["fo_n"] = ss.get("fo_n", 0) + 1
+                st.rerun()
+            a, b = st.columns(2)
+            a.slider("Avvisami dopo", 3, 60, int(o["attesa"]), format="%d secondi", key="fo_attesa", on_change=focus_changed, args=("attesa", "fo_attesa"))
+            if kind != "meme":
+                b.slider("Volume", 0.05, 1.0, float(o["volume"]), 0.05, format="percent", key="fo_volume", on_change=focus_changed, args=("volume", "fo_volume"))
+            if kind == "video":
+                st.toggle("Fammi vedere il video per intero", o["intero"], key="fo_intero", on_change=focus_changed, args=("intero", "fo_intero"),
+                          help="Se è spento il video si chiude appena torni a guardare lo schermo.")
+    st.subheader("Come studi")
+    with st.container(key="vetro_modo", border=True):
+        st.toggle("Studio su carta o prendo appunti a mano", o["carta"], key="fo_carta", on_change=focus_changed, args=("carta", "fo_carta"),
+                  help="Guardare in basso, verso il foglio, vale come concentrazione. L'app però non può distinguere il foglio dal telefono.")
+        st.segmented_control("Sensibilità", ["bassa", "media", "alta"], default=o["sensibilita"], format_func=str.capitalize, key="fo_sens", required=True,
+                             on_change=focus_changed, args=("sensibilita", "fo_sens"),
+                             help="Se ti richiama mentre studi abbassala; se non si accorge che ti distrai alzala.")
+    st.caption("Le immagini della webcam vengono analizzate sul Mac e buttate subito: non sono salvate né inviate. Un'occhiata sotto i 2 secondi non conta. "
+               "Mentre registri una ripetizione guardare altrove non è una distrazione. Se ti allontani per più di 5 minuti la sessione va in pausa da sola.")
+
+
+def focus_stats(ex):
+    a, b = st.columns([1.2, 1])
+    mine = a.segmented_control("Esame", ["Questo esame", "Tutti"], default="Tutti", required=True, key="fs_exam", label_visibility="collapsed") == "Questo esame"
+    days = b.segmented_control("Periodo", [7, 30, 90], default=7, required=True, key="fs_days", format_func=lambda d: f"{d} giorni", label_visibility="collapsed")
+    everything = concentrazione.sessions(con, ex["id"] if mine else None)
+    if not everything:
+        st.info("Qui vedrai quanto tempo sei stato concentrato e quanto no, dopo la prima sessione.")
+        return
+    since = (today() - timedelta(days=days - 1)).isoformat()
+    ss = [s for s in everything if s["started_at"] >= since]
+    for label, group in (("Oggi", [s for s in ss if s["started_at"][:10] == today().isoformat()]), (f"Ultimi {days} giorni", ss)):
+        t = concentrazione.totals(group)
+        st.subheader(label)
+        c = st.columns(4)
+        c[0].metric("Concentrato", fmt_span(t["concentrato"]))
+        c[1].metric("Non concentrato", fmt_span(t["distratto"]))
+        c[2].metric("Quota di concentrazione", "—" if t["quota"] is None else f"{t['quota'] * 100:.0f}%")
+        c[3].metric("Tratto più lungo", fmt_span(t["piu_lungo"]), help="Il tempo più lungo senza distrazioni.")
+    if ss:
+        focus_day_chart(concentrazione.by_day(ss, today(), days))
+    why = concentrazione.reasons(ss)
+    if why:
+        st.subheader("Che cosa ti ha distratto")
+        tot = sum(why.values())
+        st.dataframe(pd.DataFrame([{"Motivo": k, "Tempo": fmt_span(v), "Quota": v / tot * 100} for k, v in why.items()]), hide_index=True, width="stretch",
+                     column_config={"Quota": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f%%")})
+    st.subheader("Sessioni")
+    names = exam_labels(db.exams(con))
+    by = {s["id"]: s for s in everything}
+
+    def label(i: int) -> str:
+        s = by[i]
+        return f"{fmt_date(s['started_at'][:10])}, ore {s['started_at'][11:16]} · {fmt_span(s['focused_s'])} concentrato, {fmt_span(s['distracted_s'])} no"
+    sid = st.selectbox("Sessione", list(by), format_func=label, label_visibility="collapsed")
+    s = by[sid]
+    focus_timeline(concentrazione.timeline(s))
+    a, b = st.columns([5, 1], vertical_alignment="center")
+    a.caption(" · ".join(x for x in (names.get(s["exam_id"]), f"{s['distractions']} distrazioni" if s["distractions"] != 1 else "1 distrazione",
+                                     f"tratto più lungo {fmt_span(s['longest_s'])}", f"pausa {fmt_span(s['paused_s'])}" if s["paused_s"] >= 1 else "") if x))
+    with b.popover("Elimina", width="stretch"):
+        if st.button("Elimina questa sessione", type="primary"):
+            concentrazione.delete(con, sid)
+            st.rerun()
+
+
+def focus_scale(names: list[str]):
+    import altair as alt
+    return alt.Scale(domain=names, range=[FOCUS_COLORS[n] for n in names])
+
+
+def focus_day_chart(rows: list[dict]):
+    import altair as alt
+    names = ["Concentrato", "Non concentrato"]
+    df = pd.DataFrame([{"giorno": r["giorno"].strftime("%d/%m"), "stato": n, "minuti": r[k] / 60, "tempo": fmt_span(r[k]), "ordine": i}
+                       for r in rows for i, (n, k) in enumerate(zip(names, ("concentrato", "distratto")))])
+    st.altair_chart(alt.Chart(df).mark_bar(size=min(26, 520 // len(rows)), stroke="white", strokeWidth=0.5).encode(
+        x=alt.X("giorno:N", title=None, sort=None, axis=alt.Axis(labelAngle=0, labelOverlap=True)),
+        y=alt.Y("minuti:Q", title="minuti al giorno"), order="ordine:Q",
+        color=alt.Color("stato:N", title=None, scale=focus_scale(names), legend=alt.Legend(orient="top")),
+        tooltip=["giorno:N", "stato:N", "tempo:N"]).properties(height=240), width="stretch")
+
+
+def focus_timeline(rows: list[dict]):
+    import altair as alt
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return
+    df["durata"] = [fmt_span((r["fine"] - r["inizio"]).total_seconds()) for r in rows]
+    names = [n for n in FOCUS_COLORS if n in set(df["stato"])]
+    st.altair_chart(alt.Chart(df).mark_bar(height=34).encode(
+        x=alt.X("inizio:T", title=None, axis=alt.Axis(format="%H:%M", grid=False, tickCount=8), scale=alt.Scale(nice=False)), x2="fine:T",
+        color=alt.Color("stato:N", title=None, scale=focus_scale(names), legend=alt.Legend(orient="top")),
+        tooltip=["stato:N", "durata:N", alt.Tooltip("inizio:T", format="%H:%M:%S", title="dalle"), alt.Tooltip("fine:T", format="%H:%M:%S", title="alle")])
+        .properties(height=130), width="stretch")
+
+
 # ======================================================================== navigazione
 EXAM_PAGES = {"Oggi": page_today, "Ripeti": page_repeat, "Errori": page_mistakes, "Simulazione d'esame": page_oral,
               "Piano": page_plan, "Argomenti": page_topics, "Domande d'esame": page_asked, "Scheda finale": page_sheets,
               "Statistiche": page_stats, "Simulatore": page_simulator, "Tutti gli esami": lambda ex: page_all(), "Opzioni": page_options}
+if sys.platform == "darwin" or concentrazione.available():      # la webcam la usa solo l'app per Mac
+    EXAM_PAGES["Concentrazione"] = lambda ex: page_focus(ex)
 OTHER_PAGES = {"Nuovo esame": lambda ex: page_new_exam(), "Consumo token": lambda ex: page_tokens(), "DeepSeek": page_deepseek,
                "Guida iniziale": lambda ex: page_guide(ex)}
-MENU = {"Studio": {"Oggi": "today", "Ripeti": "mic", "Errori": "healing", "Simulazione d'esame": "school"},
+MENU = {"Studio": {"Oggi": "today", "Ripeti": "mic", "Errori": "healing", "Simulazione d'esame": "school", "Concentrazione": "visibility"},
         "Preparazione": {"Piano": "calendar_month", "Argomenti": "library_books", "Domande d'esame": "quiz", "Scheda finale": "description"},
         "Andamento": {"Statistiche": "trending_up", "Simulatore": "science", "Tutti gli esami": "explore"},
         "Impostazioni": {"Opzioni": "tune", "Nuovo esame": "add_circle", "Consumo token": "toll", "DeepSeek": "smart_toy", "Guida iniziale": "rocket_launch"}}

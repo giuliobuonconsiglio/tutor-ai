@@ -51,6 +51,7 @@ def info(shared: bool = False) -> dict:
             "CFBundleDevelopmentRegion": "it", "LSMinimumSystemVersion": MACOS, "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.education",
             "NSMicrophoneUsageDescription": "Serve per registrare le tue ripetizioni. L'audio resta su questo Mac.",
+            "NSCameraUsageDescription": "Serve per le sessioni di concentrazione: capire se guardi lo schermo. Le immagini non vengono salvate né inviate.",
             "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True}}
     if not shared:
         d["TutorFolder"] = str(ROOT)
@@ -69,7 +70,7 @@ def build(dest: Path, resources: Path | None = None) -> Path:
         icon().save(app / "Contents/Resources/icon.icns")
         if resources:
             shutil.copytree(resources, app / "Contents/Resources", dirs_exist_ok=True)
-        subprocess.run(["swiftc", "-O", "-target", f"arm64-apple-macos{MACOS}", "-swift-version", "5", "-o", str(app / "Contents/MacOS" / NAME), str(HERE / "main.swift")], check=True)
+        subprocess.run(["swiftc", "-O", "-target", f"arm64-apple-macos{MACOS}", "-swift-version", "5", "-o", str(app / "Contents/MacOS" / NAME), str(HERE / "main.swift"), str(HERE / "concentrazione.swift")], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
         dest.mkdir(parents=True, exist_ok=True)
         if target.exists():                 # solo una versione precedente di questa stessa app

@@ -35,7 +35,7 @@ MODEL, VOICES = "kokoro-v1.0.onnx", "voices-v1.0.bin"
 FILES = {MODEL: (325532387, "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"),
          VOICES: (28214398, "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d")}
 KEEP = 300              # domande conservate in data/voce
-VERSION = "1"           # da cambiare quando cambia la pronuncia, per non riusare gli audio vecchi
+VERSION = "2"           # da cambiare quando cambia la pronuncia, per non riusare gli audio vecchi
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _one = threading.Lock()                     # una sintesi alla volta
 
@@ -51,14 +51,27 @@ NAMES = {"guillain": "ghién", "wernicke": "vèrniche", "alzheimer": "àlzaimer"
          "schwann": "sciuan", "tourette": "turètt", "rorschach": "rórsciac", "lewy": "léui", "creutzfeldt": "créuzfeld",
          "jakob": "jàcob", "hoffmann": "òffman", "lasègue": "lasèg", "horner": "òrner", "huntington": "hàntington",
          "friedreich": "frìdraic", "asperger": "àsperger", "bleuler": "blòiler", "schneider": "snàider", "kraepelin": "crèpelin",
-         "liquor": "lìquor"}
-_IA = re.compile(r"\b(\w*(?:artr|calcul|ton|don|miel|less|ress|prass|bul|lal|din|acor|icor))i([ae])\b", re.I)
+         "wechsler": "vècsler", "edinger": "èdingher", "westphal": "vèstfal", "weber": "vèber", "parinaud": "parinò",
+         "cushing": "cùscing", "luschka": "lùsca", "magendie": "magiandì", "glasgow": "glàsgou", "lennox": "lènnox", "gastaut": "gastò",
+         "fisher": "fìscer", "binswanger": "bìnsvangher", "wallenberg": "vàllenbergh", "foville": "fovìl", "gasser": "gàsser",
+         "lyme": "làim", "janz": "iànz", "becker": "bècker", "sydenham": "sìdenam", "prechtl": "prèctel",
+         "liquor": "lìquor", "hz": "hertz"}
+ORDINALS = dict(zip("II III IV VI VII VIII IX XI XII".split(), "secondo terzo quarto sesto settimo ottavo nono undicesimo dodicesimo".split()))
+CARDINALS = dict(zip("I II III IV V VI".split(), "uno due tre quattro cinque sei".split()))
+SHORT = set("DI DEL DEI IL LA LE LO I GLI E ED A AL AI DA DAL IN NEL SU CON PER TRA FRA NON UN UNA CHE".split())
+_IA = re.compile(r"\b(\w*(?:artr|calcul|ton|don|miel|less|ress|prass|tass|bul|lal|din|acor|icor))i([ae])\b", re.I)
 _GL = re.compile(r"(?<![a-z])(gl)(?=i(?:o[bmst]|cer|cin|cos|al))|(?<=[a-z])(gl)(?=iom)", re.I)
-_SIGLA = re.compile(r"\b[A-Z]{2,7}\b")
+_SIGLA = re.compile(r"\b[A-Z]{2,}(?=\d*\b)")
+_TIPO = re.compile(r"\b((?:tipo|stadio|grado|classe|fase)\s+)(I{1,3}|IV|VI?)\b", re.I)
 
 
 def _sigla(m: re.Match) -> str:
-    return m[0].lower() if m[0] in WORDS else " ".join(LETTERS[c] for c in m[0]).replace("-", " ")
+    """Sigla lettera per lettera; restano parole quelle di WORDS e quelle comuni scritte in maiuscolo («ATASSIA», «DEL»)."""
+    s = m[0]
+    if s in ORDINALS:
+        return ORDINALS[s]
+    common = s in SHORT or (len(s) >= 5 and sum(c in "AEIOU" for c in s) * 3 >= len(s))
+    return s.lower() if s in WORDS or common else " ".join(LETTERS[c] for c in s).replace("-", " ")
 
 
 def spoken(text: str, natural: bool = True) -> str:
@@ -70,6 +83,8 @@ def spoken(text: str, natural: bool = True) -> str:
     t = re.sub(r"\s*[(\[]([^)\]]*)[)\]]", r", \1,", t)
     t = re.sub(r"(?<=[A-Za-zÀ-ú])\s*/\s*(?=[A-Za-zÀ-ú]{3})", " o ", t)
     t = re.sub(r"\bvs\.?(?=\s)", "contro", t)
+    t = _TIPO.sub(lambda m: m[1] + CARDINALS[m[2].upper()], t)
+    t = re.sub(r"\bV(?= (?:nervo|paio)\b)", "quinto", t)
     t = _SIGLA.sub(_sigla, t)
     if natural:
         t = re.sub(r"\w+", lambda m: NAMES.get(m[0].lower(), m[0]), t)

@@ -1379,6 +1379,8 @@ def test_spoken_text():
     from tutor import voce
     s = voce.spoken
     assert s("Mi parli di: Neurologia · Sclerosi laterale amiotrofica (SLA).") == "Mi parli di: Sclerosi laterale amiotrofica, sla."
+    assert s("Neurologia · ATASSIA DEL cervelletto, nervi VI e XII, tipo II, IDH1, CIDP") == (
+        "Neurologia, atassìa del cervelletto, nervi sesto e dodicesimo, tipo due, i di acca1, ci i di pi.")
     assert s("Differenza tra SSRI e TAC?") == "Differenza tra esse esse erre i e tac?"
     assert s("**Afasia di Wernicke** e/o disartria") == "Afasia di vèrniche e o disartrìa."
     assert s("Il glioblastoma, la glicemia e l'ipotonia") == "Il ghlioblastoma, la glicemia e l'ipotonìa."

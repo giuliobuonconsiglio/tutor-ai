@@ -1333,7 +1333,16 @@ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
     assert f.add_file("video", "../../mio: video.MP4", b"a") == "mio_ video.mp4" and f.add_file("video", "mio: video.mp4", b"b") == "mio_ video (2).mp4"
     with pytest.raises(ValueError):
         f.add_file("video", "x.exe", b"")
-    f.save_options(avviso="video")
+    deepseek.set_setting("concentrazione", {"avviso": "suoneria", "scelte": {"suoneria": "x.mp3"}})      # opzioni della versione precedente
+    assert f.options()["avvisi"] == ["suoneria"] and f.options()["scelte"]["suoneria"] == ["x.mp3"]
+    deepseek.set_setting("concentrazione", {"avviso": "nessuno"})
+    assert f.options()["avvisi"] == [] and f.for_app(f.options())["avviso"] == "nessuno"
+    for n in ("uno.mp3", "due.mp3", "tre.mp3"):
+        f.add_file("suoneria", n, n.encode())
+    f.save_options(avvisi=["suoneria", "meme"], scelte={"suoneria": ["uno.mp3", "tre.mp3", "tolta.mp3"]})
+    both = f.for_app(f.options())["avvisi"]
+    assert [a["tipo"] for a in both] == ["meme", "suoneria"] and [Path(x).name for x in both[1]["file"]] == ["uno.mp3", "tre.mp3"]
+    f.save_options(avvisi=["video"])
     assert len(f.for_app(f.options())["file"]) == 2
     f.save_options(scelte={"video": "mio_ video.mp4"})
     cid = f.send("avvia", eid)

@@ -16,13 +16,13 @@ from pathlib import Path
 
 from . import config, db, deepseek
 
-ALERTS = {"meme": "Meme", "video": "Video", "suoneria": "Suoneria", "nessuno": "Nessun avviso"}
+ALERTS = {"meme": "Meme", "video": "Video", "suoneria": "Suoni"}        # se ne possono scegliere più di uno
 TYPES = {"meme": ["jpg", "jpeg", "png", "gif", "heic", "webp"], "video": ["mp4", "mov", "m4v"],
          "suoneria": ["mp3", "m4a", "m4r", "wav", "aiff", "aif", "caf"]}
 REASONS = {"assente": "Non eri davanti al Mac", "testa": "Testa girata", "giu": "Sguardo in basso", "occhi": "Occhi fuori dallo schermo",
            "chiusi": "Occhi chiusi"}
 SYSTEM_SOUNDS = ["/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones", "/System/Library/Sounds"]
-DEFAULTS = {"avviso": "meme", "scelte": {}, "attesa": 8, "volume": 0.7, "intero": False, "sensibilita": "media", "carta": False}
+DEFAULTS = {"avvisi": ["meme"], "scelte": {}, "attesa": 8, "volume": 0.7, "intero": False, "sensibilita": "media", "carta": False}
 ALIVE = 5               # secondi: se lo stato è più vecchio l'app non sta misurando
 
 
@@ -37,7 +37,14 @@ def folder() -> Path:
 
 # ------------------------------------------------------------------ scelte e file per l'avviso
 def options() -> dict:
-    return DEFAULTS | (deepseek.setting("concentrazione") or {})
+    saved = dict(deepseek.setting("concentrazione") or {})
+    old = saved.pop("avviso", None)                             # prima l'avviso era uno solo, e così la suoneria
+    if old and "avvisi" not in saved:
+        saved["avvisi"] = [old] if old in ALERTS else []
+    o = DEFAULTS | saved
+    if isinstance(o["scelte"].get("suoneria"), str):
+        o["scelte"] = o["scelte"] | {"suoneria": [o["scelte"]["suoneria"]]}
+    return o
 
 
 def save_options(**kw):
@@ -85,15 +92,18 @@ def remove_file(path: str):
 
 def for_app(o: dict) -> dict:
     """Le opzioni come le vuole l'app: i file fra cui pescare al posto dei nomi."""
-    files = library(o["avviso"])
-    pick = files.get(o["scelte"].get(o["avviso"]))
-    if pick:
-        files = [pick]
-    elif o["avviso"] == "suoneria":                 # senza una scelta: la prima, non una a caso
-        files = list(files.values())[:1]
-    else:
-        files = list(files.values())
-    return {"avviso": o["avviso"], "file": files, "attesa": float(o["attesa"]), "volume": float(o["volume"]), "intero": bool(o["intero"]),
+    alerts = []
+    for kind in [k for k in ALERTS if k in o["avvisi"]]:
+        files, pick = library(kind), o["scelte"].get(kind)
+        if kind == "suoneria" and pick == []:       # tolti tutti i suoni dalla pagina
+            continue
+        if kind == "suoneria":                      # suonano tutte insieme; senza una scelta la prima
+            chosen = [files[n] for n in pick or [] if n in files] or list(files.values())[:1]
+        else:                                       # una sola, a caso se non è scelta
+            chosen = [files[pick]] if pick in files else list(files.values())
+        alerts.append({"tipo": kind, "file": chosen})
+    first = alerts[0] if alerts else {"tipo": "nessuno", "file": []}        # per un'app più vecchia, che conosce un avviso solo
+    return {"avvisi": alerts, "avviso": first["tipo"], "file": first["file"], "attesa": float(o["attesa"]), "volume": float(o["volume"]), "intero": bool(o["intero"]),
             "sensibilita": o["sensibilita"], "carta": bool(o["carta"])}
 
 

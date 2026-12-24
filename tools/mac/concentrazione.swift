@@ -119,10 +119,34 @@ final class ClickView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// Quello che parte insieme quando ti distrai: un'immagine, un video, e quanti suoni si vuole.
+struct Alert {
+    var meme: String?           // percorso; vuoto = il cartello «Torna sulla sbobina!»
+    var video: String?
+    var sounds: [String] = []
+
+    /// Le opzioni della pagina: «avvisi» è un elenco di {tipo, file}; senza, valgono quelle di una pagina più vecchia, con un avviso solo.
+    init(_ options: [String: Any]) {
+        let list = options["avvisi"] as? [[String: Any]] ?? [["tipo": options["avviso"] as? String ?? "meme", "file": options["file"] as? [String] ?? []]]
+        for a in list {
+            let files = a["file"] as? [String] ?? []
+            switch a["tipo"] as? String {
+            case "meme": meme = files.randomElement() ?? ""
+            case "video": video = files.randomElement()
+            case "suoneria": sounds = files.isEmpty ? [""] : files
+            default: break
+            }
+        }
+        if list.contains(where: { $0["tipo"] as? String == "video" }), video == nil, meme == nil { meme = "" }     // nessun video ancora aggiunto
+    }
+
+    var isEmpty: Bool { meme == nil && video == nil && sounds.isEmpty }
+}
+
 final class Alarm {
-    private var panel: NSPanel?
+    private var panels: [NSPanel] = []
     private var player: AVPlayer?
-    private var sound: AVAudioPlayer?
+    private var sounds: [AVAudioPlayer] = []
     private var watch: NSObjectProtocol?
     private var since = 0.0
     private var limit: Timer?
@@ -130,61 +154,77 @@ final class Alarm {
     private(set) var on = false
     private(set) var problem = ""
 
-    /// kind: meme, video, suoneria, nessuno
-    func show(kind: String, file: String, volume: Float, whole: Bool, limit seconds: Double = 90) {
+    func show(_ a: Alert, volume: Float, whole: Bool, limit seconds: Double = 90) {
         hide()
-        guard kind != "nessuno" else { return }
+        guard !a.isEmpty else { return }
         problem = ""
         on = true
         since = ProcessInfo.processInfo.systemUptime
-        self.whole = whole && kind == "video"
-        let url = URL(fileURLWithPath: file)
-        let exists = !file.isEmpty && FileManager.default.fileExists(atPath: file)
-        if kind == "suoneria" {
-            sound = exists ? try? AVAudioPlayer(contentsOf: url) : nil
-            if sound == nil { problem = "La suoneria scelta non si può suonare: ne uso una del Mac."
-                sound = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: "/System/Library/Sounds/Glass.aiff")) }
-            sound?.volume = volume
-            sound?.numberOfLoops = -1
-            sound?.play()
-        } else if kind == "video", exists {
-            let item = AVPlayerItem(url: url)
-            let p = AVPlayer(playerItem: item)
-            p.volume = volume
-            let view = AVPlayerView()
-            view.player = p
-            view.controlsStyle = .none
-            view.videoGravity = .resizeAspect
-            open(view, ratio: ratio(url))
-            watch = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                guard let self = self else { return }
-                if self.whole { self.whole = false; self.hide() } else { p.seek(to: .zero); p.play() }
-            }
-            player = p
-            p.play()
-        } else {
-            let image = exists ? NSImage(contentsOf: url) : nil
-            if let image = image, image.size.height > 0 {
-                let view = NSImageView(image: image)
-                view.imageScaling = .scaleProportionallyUpOrDown
-                view.animates = true
-                open(view, ratio: image.size.width / image.size.height)
-            } else {                        // nessun file: un cartello
-                let text = NSTextField(labelWithString: "👀\nTorna sulla sbobina!")
-                text.font = .systemFont(ofSize: 44, weight: .bold)
-                text.alignment = .center
-                text.maximumNumberOfLines = 2
-                text.textColor = .white
-                open(text, ratio: 1.9, center: true)
-            }
+        self.whole = whole && a.video != nil
+        let both = a.meme != nil && a.video != nil          // meme a sinistra, video a destra
+        if let path = a.meme { showImage(path, side: both ? -1 : 0) }
+        if let path = a.video { showVideo(path, volume: volume, side: both ? 1 : 0) }
+        for path in a.sounds {
+            if let s = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path)) { sounds.append(s) } else { problem = "Uno dei suoni scelti non si può suonare." }
+        }
+        if sounds.isEmpty, !a.sounds.isEmpty {
+            problem = "I suoni scelti non si possono suonare: ne uso uno del Mac."
+            if let s = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: "/System/Library/Sounds/Glass.aiff")) { sounds = [s] }
+        }
+        // Partono nello stesso istante; più sono, più ognuno si abbassa, così la somma non gracchia.
+        let start = (sounds.first?.deviceCurrentTime ?? 0) + 0.15
+        for s in sounds {
+            s.volume = volume / Float(sounds.count).squareRoot()
+            s.numberOfLoops = -1
+            s.prepareToPlay()
+            s.play(atTime: start)
         }
         limit = Timer.scheduledTimer(withTimeInterval: self.whole ? 600 : seconds, repeats: false) { [weak self] _ in self?.hide() }
     }
 
-    /// Chi studia è tornato a guardare: suoneria via subito, meme e video restano almeno il tempo di vederli.
+    private func showVideo(_ path: String, volume: Float, side: CGFloat) {
+        let url = URL(fileURLWithPath: path), item = AVPlayerItem(url: url)
+        let p = AVPlayer(playerItem: item)
+        p.volume = volume
+        let view = AVPlayerView()
+        view.player = p
+        view.controlsStyle = .none
+        view.videoGravity = .resizeAspect
+        open(view, ratio: ratio(url), side: side)
+        watch = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            if self.whole { self.whole = false; self.hide() } else { p.seek(to: .zero); p.play() }
+        }
+        player = p
+        p.play()
+    }
+
+    private func showImage(_ path: String, side: CGFloat) {
+        if !path.isEmpty, let image = NSImage(contentsOfFile: path), image.size.height > 0 {
+            let view = NSImageView(image: image)
+            view.imageScaling = .scaleProportionallyUpOrDown
+            view.animates = true
+            open(view, ratio: image.size.width / image.size.height, side: side)
+        } else {                        // nessun file: un cartello
+            let text = NSTextField(labelWithString: "👀\nTorna sulla sbobina!")
+            text.font = .systemFont(ofSize: side == 0 ? 44 : 32, weight: .bold)
+            text.alignment = .center
+            text.maximumNumberOfLines = 2
+            text.textColor = .white
+            open(text, ratio: 1.9, center: true, side: side)
+        }
+    }
+
+    /// Chi studia è tornato a guardare: i suoni via subito, meme e video restano almeno il tempo di vederli.
     func back() {
-        guard on, !whole else { return }
-        if sound != nil || ProcessInfo.processInfo.systemUptime - since > 2.5 { hide() }
+        guard on else { return }
+        stopSounds()
+        if !whole, panels.isEmpty || ProcessInfo.processInfo.systemUptime - since > 2.5 { hide() }
+    }
+
+    private func stopSounds() {
+        sounds.forEach { $0.stop() }
+        sounds = []
     }
 
     func hide() {
@@ -194,10 +234,9 @@ final class Alarm {
         watch = nil
         player?.pause()
         player = nil
-        sound?.stop()
-        sound = nil
-        panel?.orderOut(nil)
-        panel = nil
+        stopSounds()
+        panels.forEach { $0.orderOut(nil) }
+        panels = []
         whole = false
         on = false
     }
@@ -208,11 +247,11 @@ final class Alarm {
         return s.height == 0 ? 16 / 9 : abs(s.width / s.height)
     }
 
-    private func open(_ view: NSView, ratio: CGFloat, center: Bool = false) {
+    private func open(_ view: NSView, ratio: CGFloat, center: Bool = false, side: CGFloat = 0) {
         let screen = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
-        var w = screen.width * 0.6, h = w / max(ratio, 0.2)
+        var w = screen.width * (side == 0 ? 0.6 : 0.45), h = w / max(ratio, 0.2)
         if h > screen.height * 0.75 { h = screen.height * 0.75; w = h * ratio }
-        let rect = NSRect(x: screen.midX - w / 2, y: screen.midY - h / 2, width: w, height: h)
+        let rect = NSRect(x: screen.midX + side * screen.width * 0.24 - w / 2, y: screen.midY - h / 2, width: w, height: h)
         // Non prende la tastiera e sta sopra tutto, anche a un'app a schermo intero.
         let p = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .statusBar
@@ -251,7 +290,7 @@ final class Alarm {
         NSLayoutConstraint.activate(rules)
         p.setFrame(rect, display: true)
         p.orderFrontRegardless()
-        panel = p
+        panels.append(p)
     }
 }
 
@@ -555,10 +594,7 @@ final class Focus: NSObject {
     }
 
     private func ring(limit: Double) {
-        let kind = options["avviso"] as? String ?? "meme"
-        let files = options["file"] as? [String] ?? []
-        alarm.show(kind: kind, file: files.randomElement() ?? "", volume: Float(options["volume"] as? Double ?? 0.7),
-                   whole: options["intero"] as? Bool ?? false, limit: limit)
+        alarm.show(Alert(options), volume: Float(options["volume"] as? Double ?? 0.7), whole: options["intero"] as? Bool ?? false, limit: limit)
         if !alarm.problem.isEmpty { message = alarm.problem }
     }
 
@@ -749,6 +785,9 @@ func focusSelfTest(_ photos: [String]) {
     shut.open = 0.08
     check(judge(shut) == .chiusi, "occhi chiusi")
     check(judge(face(0, 3), paper: true) == nil && judge(face(3.5, 0), paper: true) == .occhi, "studio su carta")
+    let mix = Alert(["avvisi": [["tipo": "meme", "file": ["a.png"]], ["tipo": "suoneria", "file": ["1.mp3", "2.mp3", "3.mp3"]]]])
+    check(mix.meme == "a.png" && mix.video == nil && mix.sounds.count == 3, "meme e più suoni insieme")
+    check(Alert(["avvisi": [[String: Any]]()]).isEmpty && Alert(["avviso": "nessuno"]).isEmpty && Alert(["avviso": "suoneria", "file": ["1.mp3"]]).sounds == ["1.mp3"], "nessun avviso, opzioni vecchie")
     if !photos.isEmpty {
         do {
             let model = try IrisModel()

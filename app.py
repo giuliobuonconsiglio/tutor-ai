@@ -2733,47 +2733,62 @@ def focus_pick(kind: str, key: str):
     concentrazione.send("opzioni")
 
 
+def focus_files(kind: str, o: dict):
+    """I file di un tipo di avviso: quali usare, aggiungerne, toglierne."""
+    ss = st.session_state
+    n = ss.get("fo_n", 0)
+    files, cur, key = concentrazione.library(kind), o["scelte"].get(kind), f"fo_file_{kind}_{n}"
+    many = kind == "suoneria"
+    a, b, c = st.columns([4, 1.1, 0.6], vertical_alignment="bottom")
+    if many:
+        a.multiselect("Suoni, tutti insieme", list(files), default=list(files)[:1] if cur is None else [x for x in cur if x in files], placeholder="Scegli uno o più suoni",
+                      key=key, on_change=focus_pick, args=(kind, key))
+    elif files:
+        names = [None, *files]
+        a.selectbox(concentrazione.ALERTS[kind], names, index=names.index(cur) if cur in names else 0, format_func=lambda x: x or "Uno a caso ogni volta",
+                    key=key, on_change=focus_pick, args=(kind, key))
+    else:
+        a.caption({"meme": "**Meme** · finché non aggiungi le tue immagini compare un cartello: «Torna sulla sbobina!».", "video": "**Video** · aggiungi quello che vuoi far partire."}[kind])
+    with b.popover("Aggiungi", icon=":material/add:", width="stretch", key=f"fo_add_{kind}_{n}"):
+        with st.form(f"fo_form_{kind}_{n}", border=False):
+            ups = st.file_uploader({"meme": "Immagini dal tuo Mac", "video": "Video dal tuo Mac", "suoneria": "Suoni dal tuo Mac"}[kind], type=concentrazione.TYPES[kind],
+                                   accept_multiple_files=True, key=f"fo_up_{kind}_{n}")
+            done = st.form_submit_button("Aggiungi", type="primary", width="stretch")
+        if done and ups:
+            new = [concentrazione.add_file(kind, u.name, u.getvalue()) for u in ups]
+            pick = [*(cur or []), *(x for x in new if x not in (cur or []))] if many else new[0] if len(new) == 1 else None
+            concentrazione.save_options(scelte=o["scelte"] | {kind: pick})
+            concentrazione.send("opzioni")
+            ss["fo_n"] = n + 1
+            st.rerun()
+    mine = [x for x in files if concentrazione.is_mine(files[x])]
+    if mine:
+        with c.popover("", icon=":material/delete:", help="Togli un file", width="stretch", key=f"fo_del_{kind}_{n}"):
+            for x in mine:
+                if st.button(f"Togli «{x}»", key=f"fo_del_{kind}_{x}", width="stretch"):
+                    concentrazione.remove_file(files[x])
+                    ss["fo_n"] = n + 1
+                    concentrazione.send("opzioni")
+                    st.rerun()
+
+
 def focus_options():
     o, ss = concentrazione.options(), st.session_state
     st.subheader("Quando ti distrai")
     with st.container(key="vetro_avviso", border=True):
-        kind = st.segmented_control("Che cosa succede", list(concentrazione.ALERTS), default=o["avviso"], format_func=concentrazione.ALERTS.get,
-                                    key="fo_avviso", required=True, label_visibility="collapsed", on_change=focus_changed, args=("avviso", "fo_avviso"))
-        if kind == "nessuno":
-            st.caption("L'app conta il tempo e basta.")
-        else:
-            files = concentrazione.library(kind)
-            word = {"meme": "un'immagine", "video": "un video", "suoneria": "una suoneria"}[kind]
-            if files:
-                names = ([None] if kind != "suoneria" else []) + list(files)
-                cur = o["scelte"].get(kind)
-                a, b, c = st.columns([4, 1.1, 0.6], vertical_alignment="bottom")
-                name = a.selectbox({"meme": "Meme", "video": "Video", "suoneria": "Suoneria"}[kind], names, index=names.index(cur) if cur in names else 0,
-                                   format_func=lambda n: n or "Uno a caso ogni volta", key=f"fo_file_{kind}_{ss.get('fo_n', 0)}",
-                                   on_change=focus_pick, args=(kind, f"fo_file_{kind}_{ss.get('fo_n', 0)}"))
-                b.button("Prova", icon=":material/play_arrow:", width="stretch", on_click=focus_send, args=("prova",))
-                if name and concentrazione.is_mine(files[name]) and c.button("", icon=":material/delete:", key="fo_del", help=f"Togli «{name}»", width="stretch"):
-                    concentrazione.remove_file(files[name])
-                    ss["fo_n"] = ss.get("fo_n", 0) + 1
-                    concentrazione.send("opzioni")
-                    st.rerun()
-            elif kind == "meme":
-                st.caption("Finché non aggiungi le tue immagini compare un cartello: «Torna sulla sbobina!».")
-                st.button("Prova", icon=":material/play_arrow:", on_click=focus_send, args=("prova",))
-            else:
-                st.caption("Aggiungi il video che vuoi far partire.")
-            up = st.file_uploader(f"Aggiungi {word} dal tuo Mac", type=concentrazione.TYPES[kind], key=f"fo_up_{kind}_{ss.get('fo_n', 0)}")
-            if up:
-                name = concentrazione.add_file(kind, up.name, up.getvalue())
-                concentrazione.save_options(scelte=o["scelte"] | {kind: name})
-                concentrazione.send("opzioni")
-                ss["fo_n"] = ss.get("fo_n", 0) + 1
-                st.rerun()
+        a, b = st.columns([4, 1.1], vertical_alignment="center")
+        kinds = a.segmented_control("Che cosa succede", list(concentrazione.ALERTS), default=[k for k in o["avvisi"] if k in concentrazione.ALERTS], selection_mode="multi",
+                                    format_func=concentrazione.ALERTS.get, key="fo_avvisi", label_visibility="collapsed", on_change=focus_changed, args=("avvisi", "fo_avvisi"))
+        b.button("Prova", icon=":material/play_arrow:", width="stretch", disabled=not kinds, on_click=focus_send, args=("prova",))
+        st.caption("Puoi sceglierne più di uno: partono insieme." if kinds else "Nessun avviso: l'app conta il tempo e basta.")
+        for kind in [k for k in concentrazione.ALERTS if k in kinds]:
+            focus_files(kind, o)
+        if kinds:
             a, b = st.columns(2)
             a.slider("Avvisami dopo", 3, 60, int(o["attesa"]), format="%d secondi", key="fo_attesa", on_change=focus_changed, args=("attesa", "fo_attesa"))
-            if kind != "meme":
+            if kinds != ["meme"]:
                 b.slider("Volume", 0.05, 1.0, float(o["volume"]), 0.05, format="percent", key="fo_volume", on_change=focus_changed, args=("volume", "fo_volume"))
-            if kind == "video":
+            if "video" in kinds:
                 st.toggle("Fammi vedere il video per intero", o["intero"], key="fo_intero", on_change=focus_changed, args=("intero", "fo_intero"),
                           help="Se è spento il video si chiude appena torni a guardare lo schermo.")
     st.subheader("Come studi")

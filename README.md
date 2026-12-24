@@ -127,6 +127,12 @@ nessun passo in minuti (un argomento si ripete al massimo una volta al giorno), 
 **nessun ripasso viene fissato dopo l'esame**: se l'intervallo la supererebbe, il ripasso cade
 nell'ultima settimana prima dell'esame, nel giorno meno carico, e una volta sola per argomento.
 
+**Ripassi adattati a te** (in ⚙️ Opzioni, `tutor/memoria.py`): con almeno 640 ripassi utili l'app può calcolare i parametri
+FSRS dal tuo storico, con l'ottimizzatore incluso in `fsrs`. Li attiva solo se prevedono meglio di quelli standard su
+argomenti tenuti da parte, mai con un esame nei 30 giorni successivi, e senza spostare le date già fissate. Si può
+sempre tornare ai parametri standard. Il calcolo usa `torch`, che c'è sui Mac ma non su Windows. Quando elimini un esame
+restano solo giorno e tasto di ogni ripasso, che servono a questo calcolo.
+
 ## Griglie d'esame (`rubric.json`)
 
 Due profili, costruiti su come si valuta davvero un orale di Medicina e Chirurgia in Italia (criteri ispirati

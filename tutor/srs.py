@@ -15,7 +15,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fsrs import Card, Rating, Scheduler
 
-from . import agenda
+from . import agenda, memoria
 
 RATINGS = {1: "Di nuovo", 2: "Difficile", 3: "Bene", 4: "Facile"}
 
@@ -33,6 +33,7 @@ def suggested_rating(total: float) -> int:
 
 def scheduler(opts: dict) -> Scheduler:
     return Scheduler(
+        parameters=memoria.params(),        # standard, o i tuoi se li hai attivati
         desired_retention=float(opts.get("ritenzione_desiderata", 0.9)),
         learning_steps=(), relearning_steps=(),
         maximum_interval=int(opts.get("intervallo_massimo", 180)),

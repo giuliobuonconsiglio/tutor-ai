@@ -64,7 +64,7 @@ def _pdf_pages(name: str, data: bytes, max_pages: int | None = None, progress=No
     scans = [i for i, (p, t) in enumerate(zip(raw, pages), 1) if _is_scan(p, t)]
     if not lettore.ready():
         if scans:
-            notes.append(f"«{name}»: {len(scans)} pagine su {len(pages)} sono scansioni e non le ho lette.")
+            notes.append(f"«{name}»: pagine scansionate non lette: {len(scans)} su {len(pages)}.")
         return pages
     if max_pages:                           # sommario: contano solo le scansioni, le tabelle lo rovinerebbero
         if not scans:
@@ -85,9 +85,9 @@ def _pdf_pages(name: str, data: bytes, max_pages: int | None = None, progress=No
     got = sum(out[i - 1] != pages[i - 1] for i in scans)
     tables = sum(r["tabelle"] for i, r in enumerate(read) if out[i] != pages[i])
     if got or tables:
-        notes.append(f"«{name}»: {got} pagine scansionate lette, {tables} tabelle ricostruite.")
+        notes.append(f"«{name}»: pagine scansionate lette: {got}, tabelle ricostruite: {tables}.")
     if len(scans) > got:
-        notes.append(f"«{name}»: in {len(scans) - got} pagine con immagini non ho trovato testo.")
+        notes.append(f"«{name}»: pagine di sole immagini in cui non ho trovato testo: {len(scans) - got}.")
     return out
 
 

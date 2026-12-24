@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, lettore
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -986,7 +986,7 @@ def plan_management(ex):
         choice = st.radio("Cosa vuoi cancellare?", [
             "Solo il piano (date, priorità, note): argomenti e ripassi restano",
             "Piano e progressi: azzera ripassi e storico delle ripetizioni, restano gli argomenti",
-            "Tutto l'esame: argomenti, piano, ripassi e storico",
+            "Tutto l'esame: argomenti, piano, ripassi e storico (resta solo il conto anonimo dei ripassi, per adattarli a te)",
         ], key="del_choice")
         sure = st.checkbox("Confermo, l'operazione non si può annullare", key="del_sure")
         if st.button("Cancella", type="primary", disabled=not sure, key="del_go"):
@@ -1160,6 +1160,46 @@ def page_stats(ex):
             professor_questions(ex, by[cid], ev, s["id"])
 
 
+def memory_box():
+    """Ripassi adattati alla propria memoria: stato, calcolo e attivazione. Vale per tutti gli esami."""
+    with st.container(border=True, key="vetro_memoria"):
+        st.subheader("Ripassi adattati a te")
+        mine = memoria.saved()
+        if mine:
+            day = date.fromisoformat(mine["giorno"]).strftime("%d/%m/%Y")
+            st.markdown(f"**Attivi i tuoi parametri**, calcolati il {day} su {mine['ripassi']} ripassi.")
+        else:
+            st.markdown("**Attivi i parametri standard**, uguali per tutti.")
+        n = memoria.useful(memoria.histories(con))
+        if n < memoria.MIN_REVIEWS:
+            st.progress(n / memoria.MIN_REVIEWS, f"{n} ripassi utili su {memoria.MIN_REVIEWS}")
+            st.caption("Quando i ripassi saranno abbastanza, l'app potrà imparare da quelli quanto in fretta dimentichi. Con meno "
+                       "dati il calcolo non sarebbe affidabile. Contano i ripassi di tutti gli esami, anche di quelli eliminati, "
+                       "fatti almeno un giorno dopo il precedente.")
+        elif not memoria.available():
+            st.caption("Il calcolo dei parametri personali non è disponibile su questo computer: restano quelli in uso.")
+        elif (free := memoria.free_from([e["exam_date_d"] for e in db.exams(con)], today())) > today():
+            st.caption(f"I ripassi sono abbastanza ({n}), ma hai un esame vicino: per non cambiarti il ritmo adesso, "
+                       f"il calcolo si sblocca il {free.strftime('%d/%m/%Y')}.")
+        else:
+            st.caption(f"{n} ripassi utili. I parametri nuovi si attivano solo se prevedono meglio di quelli standard su argomenti "
+                       "tenuti da parte. Le date già fissate non si spostano. Basta rifarlo una volta al mese.")
+            if st.button("Ricalcola i miei parametri" if mine else "Calcola i miei parametri", type="primary"):
+                with st.spinner("Studio il tuo storico…"):
+                    res = memoria.compute(con, today())
+                if res["migliori"]:
+                    memoria.activate(con, res)
+                    st.session_state["last_done"] = "Parametri personali attivati: contano dalla prossima ripetizione."
+                else:
+                    st.session_state["last_done"] = ("Con i tuoi dati i parametri personali non prevedono meglio di quelli standard: "
+                                                     "non ho cambiato nulla.")
+                st.rerun()
+        if mine and st.button("Torna ai parametri standard"):
+            memoria.deactivate(con)
+            st.session_state["last_done"] = "Attivi di nuovo i parametri standard."
+            st.rerun()
+
+
 def page_options(ex):
     head("Opzioni dell'esame")
     if msg := st.session_state.pop("last_done", None):
@@ -1205,6 +1245,7 @@ def page_options(ex):
         if st.form_submit_button("Salva", type="primary"):
             db.update_exam(con, ex["id"], name=name, exam_date=ed, profile=prof, options=o)
             save_and_adapt(ex["id"], "opzioni modificate")
+    memory_box()
     calendar_editor(ex)
     with st.expander("Griglia di valutazione in uso"):
         p = evaluate.profile(RUBRIC, ex["profile"])
@@ -1690,6 +1731,8 @@ def oral_start(ex, by: dict, past: list[dict]):
                    + ("." if every else " o spunta la casella qui sopra."))
     st.caption("Escono più spesso i capitoli ad alta priorità, con voti bassi, che stai dimenticando o più chiesti all'esame. Puoi fermarti e "
                "riprendere quando vuoi: ogni risposta viene salvata.")
+    with st.container(key="vetro_voce", border=True):
+        voice_picker(ex, "inizio")
     if not has_key():
         st.warning("Serve la chiave DeepSeek.")
     if st.button(":material/casino: Inizia l'esame", type="primary", disabled=not tot or bool(short) or not has_key()):
@@ -1703,6 +1746,49 @@ def oral_start(ex, by: dict, past: list[dict]):
         db.update_exam(con, ex["id"], options=dict(ex["options"], simulazione={**saved, **choice}))
         db.add_oral(con, ex["id"], oral.new_state(drawn, follow))
         st.rerun()
+
+
+def voice_picker(ex: dict, where: str):
+    """Chi legge le domande: la scelta vale per tutte le simulazioni di questo esame."""
+    voices, now_ = voce.available(), voce.chosen(ex["options"])
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    pick = c1.selectbox("Voce del commissario", voices, voices.index(now_), format_func=voce.LABELS.get, key=f"vc_{where}{ex['id']}_{len(voices)}")
+    if pick != now_:
+        db.update_exam(con, ex["id"], options=dict(ex["options"], voce_commissario=pick))
+        st.rerun()
+    if c2.button(":material/volume_up: Prova", key=f"vp_{where}", disabled=pick == "no", width="stretch"):
+        with st.spinner("Preparo la voce…"):
+            path = voce.read(["Buongiorno, si accomodi. Mi parli dell'ictus ischemico: quali sono i criteri per la trombolisi?"], pick)
+        if path:
+            st.audio(str(path), autoplay=True)
+        else:
+            st.warning("Questa voce non funziona su questo computer: scegline un'altra.")
+    if not voce.natural_ready():
+        st.caption("La voce naturale (Kokoro) si scarica una volta sola, circa 500 MB, e poi funziona senza Internet.")
+        if st.button(":material/download: Scarica la voce naturale", key=f"vd_{where}"):
+            bar = st.progress(0.0, "Preparo i componenti…")
+            try:
+                voce.install(lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Download non riuscito: {e}")
+            else:
+                db.update_exam(con, ex["id"], options=dict(ex["options"], voce_commissario="nicola"))
+                st.rerun()
+
+
+def ask_aloud(ex: dict, state: dict, i: int, j: int):
+    """Legge la domanda j dell'argomento i e intanto prepara le prossime già note."""
+    voice = voce.chosen(ex["options"])
+    if voice == "no":
+        return
+    todo = [t["turni"][n]["domanda"] for k, t in enumerate(state["argomenti"]) for n in range(len(t["turni"]))
+            if (k, n) >= (i, j) and t["turni"][n]["risposta"] is None]
+    with st.spinner("Il commissario prende la parola…"):
+        path = voce.read(todo, voice) or (voce.read(todo, "computer") if voice != "computer" and voce.computer_voice() else None)
+    if path:
+        st.audio(str(path), autoplay=True)
+    else:
+        st.caption("La voce non è disponibile: leggi la domanda qui sopra.")
 
 
 def oral_run(ex, o: dict, by: dict):
@@ -1721,6 +1807,7 @@ def oral_run(ex, o: dict, by: dict):
                     + (f" · approfondimento {j} di {len(t['turni']) - 1}" if j else ""))
         with st.container(border=True):
             st.markdown(f"### {t['turni'][j]['domanda']}")
+            ask_aloud(ex, state, i, j)
         key = f"o{oid}_{i}_{j}"
         audio = audio_answer(key, "Premi il microfono, rispondi, poi premi stop")
         c1, c2 = st.columns([1, 1])
@@ -1785,6 +1872,9 @@ def oral_run(ex, o: dict, by: dict):
         ss["oral_id"] = oid
         st.rerun()
     st.divider()
+    if step == "rispondi":
+        with st.expander(":material/volume_up: Voce del commissario"):
+            voice_picker(ex, "corso")
     if st.button("Interrompi la simulazione", help="La simulazione finisce qui, senza voto."):
         db.update_oral(con, oid, status="interrotta")
         ss.pop("oral_err", None)

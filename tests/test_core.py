@@ -1365,6 +1365,146 @@ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
     assert len(f.sessions(con)) == 2
 
 
+# ------------------------------------------------------------------ voce del commissario
+def test_spoken_text():
+    from tutor import voce
+    s = voce.spoken
+    assert s("Mi parli di: Neurologia · Sclerosi laterale amiotrofica (SLA).") == "Mi parli di: Sclerosi laterale amiotrofica, sla."
+    assert s("Differenza tra SSRI e TAC?") == "Differenza tra esse esse erre i e tac?"
+    assert s("**Afasia di Wernicke** e/o disartria") == "Afasia di vèrniche e o disartrìa."
+    assert s("Il glioblastoma, la glicemia e l'ipotonia") == "Il ghlioblastoma, la glicemia e l'ipotonìa."
+    assert s("Afasia di Wernicke e ipotonia?", natural=False) == "Afasia di Wernicke e ipotonia?"
+
+
+def test_voice_choice(tmp_path, monkeypatch):
+    from tutor import voce
+    listing = "Alice               it_IT    # Ciao!\nEddy (Italian (Italy)) it_IT    # Ciao!\nDaniel  en_GB # Hello\n"
+    assert voce.mac_voice(listing) == "Alice" and voce.mac_voice("Daniel  en_GB # Hello") is None
+    assert voce.mac_voice(listing + "Emma (Premium)      it_IT    # Ciao!") == "Emma (Premium)"
+    monkeypatch.setattr(voce, "natural_ready", lambda: False)
+    monkeypatch.setattr(voce, "computer_voice", lambda: "Alice")
+    assert voce.available() == ["computer", "no"]
+    assert voce.chosen({"voce_commissario": "nicola"}) == "computer" and voce.chosen({"voce_commissario": "no"}) == "no"
+    monkeypatch.setattr(voce, "natural_ready", lambda: True)
+    assert voce.chosen({}) == "nicola"
+
+
+def test_voice_read(tmp_path, monkeypatch):
+    from tutor import voce
+    monkeypatch.setattr(voce, "CLIPS", tmp_path)
+    monkeypatch.setattr(voce, "computer_voice", lambda: "Alice")
+    made = []
+
+    def fake(texts, voice):
+        for t in texts:
+            made.append(t)
+            voce.clip(t, voice).write_bytes(b"RIFF")
+    monkeypatch.setattr(voce, "_synthesize", fake)
+    assert voce.read(["Uno?", "Due?"], "computer") == voce.clip("Uno?", "computer")
+    assert voce.read(["Uno?"], "computer") and made.count("Uno?") == 1         # già pronta: non si rifà
+    assert voce.read(["Uno?"], "no") is None
+
+    def broken(texts, voice):
+        raise RuntimeError("guasta")
+    monkeypatch.setattr(voce, "_synthesize", broken)
+    assert voce.read(["Tre?"], "computer") is None                             # la simulazione continua, solo scritta
+
+
+# ------------------------------------------------------------------ parametri FSRS personali
+STRONG = (1.5, 4.0, 9.0, 25.0, 6.4133, 0.8334, 3.0194, 0.001, 2.6, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014,
+          1.8729, 0.5425, 0.0912, 0.0658, 0.1542)
+
+
+def _study(con, n_topics, reviews, start=date(2026, 1, 1), truth=STRONG, seed=1):
+    """Storico finto di chi ricorda secondo i parametri truth; le date le decide l'app."""
+    import random
+    from fsrs import Card, Rating, Scheduler
+    from tutor.memoria import _dt
+    rnd, real = random.Random(seed), Scheduler(parameters=truth, learning_steps=(), relearning_steps=())
+    eid = db.add_exam(con, "E", None, "clinico")
+    for i in range(n_topics):
+        cid, day, mind = db.add_chapter(con, eid, f"T{i}", "x"), start + timedelta(days=i % 30), Card(card_id=1)
+        for k in range(reviews):
+            r = rnd.choice([1, 2, 3, 3]) if k == 0 else (3 if rnd.random() < real.get_card_retrievability(mind, _dt(day)) else 1)
+            mind, _ = real.review_card(mind, Rating(r), _dt(day))
+            ch = db.chapter(con, cid)
+            cj, due = srs.review(ch["card_json"], r, day, db.DEFAULT_OPTIONS)
+            db.apply_rating(con, None, cid, r, cj, due, None, day)
+            day = due
+    return eid
+
+
+def test_memory_params_need_enough_reviews_and_no_exam_nearby():
+    from tutor import memoria
+    con = db.connect(":memory:")
+    _study(con, 5, 4)
+    assert memoria.useful(memoria.histories(con)) == 15
+    with pytest.raises(ValueError):
+        memoria.compute(con, date(2026, 6, 1))
+    assert memoria.saved() is None and memoria.params() == memoria.DEFAULT_PARAMETERS
+    t = date(2026, 12, 24)
+    assert memoria.free_from([date(2027, 1, 22), date(2027, 1, 27), None], t) == date(2027, 1, 28)
+    assert memoria.free_from([date(2027, 6, 1), date(2026, 12, 1)], t) == t
+
+
+def test_memory_params_activation_keeps_dates_and_is_reversible():
+    from tutor import cardinfo, config, memoria
+    con = db.connect(":memory:")
+    eid = _study(con, 6, 4)
+    before = {c["id"]: c for c in db.chapters(con, eid)}
+    memoria.activate(con, {"parametri": list(STRONG), "ripassi": 700, "giorno": "2026-06-01"})
+    assert memoria.params() == STRONG and srs.scheduler(db.DEFAULT_OPTIONS).parameters == STRONG
+    after = {c["id"]: c for c in db.chapters(con, eid)}
+    assert all(after[i]["due"] == before[i]["due"] for i in before)
+    stab = lambda c: json.loads(c["card_json"])["stability"]
+    assert all(json.loads(after[i]["card_json"])["due"] == json.loads(before[i]["card_json"])["due"] for i in before)
+    assert all(stab(after[i]) > stab(before[i]) for i in before)
+    assert cardinfo.r_at(10, 10) == pytest.approx(0.9)
+    memoria.deactivate(con)
+    assert memoria.params() == memoria.DEFAULT_PARAMETERS
+    assert all(stab(c) == pytest.approx(stab(before[c["id"]])) for c in db.chapters(con, eid))
+    (config.DATA_DIR / "memoria.json").write_text('{"parametri": [1, 2]}')      # file rovinato: si resta sui parametri standard
+    assert memoria.saved() is None
+
+
+def test_memory_history_survives_exam_deletion_and_restarts_after_forget():
+    from tutor import memoria
+    con = db.connect(":memory:")
+    eid = _study(con, 3, 4)
+    db.reset_chapter(con, db.chapters(con, eid)[0]["id"])
+    cid = db.chapters(con, eid)[0]["id"]
+    for off in (0, 5):
+        cj, due = srs.review(db.chapter(con, cid)["card_json"], 3, date(2026, 9, 1 + off), db.DEFAULT_OPTIONS)
+        db.apply_rating(con, None, cid, 3, cj, due, None, date(2026, 9, 1 + off))
+    assert sorted(map(len, memoria.histories(con))) == [2, 4, 4, 4]
+    db.delete_exam(con, eid)
+    assert sorted(map(len, memoria.histories(con))) == [2, 4, 4, 4]
+    assert not db.rows(con.execute("SELECT * FROM revlog"))
+
+
+def test_memory_optimizer_learns_and_beats_standard():
+    pytest.importorskip("torch")
+    from tutor import memoria
+    con = db.connect(":memory:")
+    _study(con, 170, 5, seed=2)
+    hist = memoria.histories(con)
+    train, test = memoria._holdout(hist)
+    assert memoria.useful(train) >= memoria.TRAIN_MIN and memoria.useful(test) >= 100
+    res = memoria.compute(con, date(2026, 12, 1))
+    assert res["migliori"] and res["errore_tuo"] < res["errore_standard"]
+    assert res["parametri"] != list(memoria.DEFAULT_PARAMETERS)
+
+
+def test_memory_params_rejected_when_they_predict_worse(monkeypatch):
+    from tutor import memoria
+    con = db.connect(":memory:")
+    _study(con, 170, 5)
+    weak = [0.01, 0.01, 0.01, 0.01, *memoria.DEFAULT_PARAMETERS[4:]]
+    monkeypatch.setattr(memoria, "_optimize", lambda hist: weak)
+    res = memoria.compute(con, date(2026, 12, 1))
+    assert not res["migliori"] and res["parametri"] == list(memoria.DEFAULT_PARAMETERS) and res["ripassi"] == 680
+
+
 # ---------------------------------------------------------------- scansioni, tabelle e PowerPoint
 def _pdf(*texts):
     """PDF minimo: una pagina per testo; None = pagina con la sola immagine (scansione)."""
@@ -1394,7 +1534,7 @@ def test_scans_are_reported_without_the_reader(monkeypatch):
     data, notes = _pdf(LONG, None, LONG), []
     text, pages, _ = text_extract.extract_with_pages("a.pdf", data, notes=notes)
     assert pages == [19, 0, 19] and text == f"{LONG}\n\n{LONG}"
-    assert "1 pagine su 3" in notes[0] and text_extract.has_scans("a.pdf", data)
+    assert "non lette: 1 su 3" in notes[0] and text_extract.has_scans("a.pdf", data)
     assert not text_extract.has_scans("a.pdf", _pdf(LONG)) and "pptx" not in text_extract.file_types()
 
 
@@ -1407,7 +1547,7 @@ def test_reader_changes_only_scans_and_tables(monkeypatch):
     notes = []
     out = text_extract._pdf_pages("a.pdf", _pdf(LONG, None, LONG, LONG), notes=notes)
     assert out == [LONG, "Testo della scansione", f"{LONG}\n\n{table}", LONG]      # l'ultima perderebbe testo: resta com'era
-    assert "1 pagine scansionate lette, 1 tabelle" in notes[0]
+    assert "lette: 1, tabelle ricostruite: 1" in notes[0]
 
     def broken(*a):
         raise text_extract.lettore.ReaderError("guasto")

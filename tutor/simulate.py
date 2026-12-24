@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fsrs import Card, Rating, Scheduler
 
-from . import agenda, planner
+from . import agenda, memoria, planner
 
 DEFAULT_FIRST = {1: 0.15, 2: 0.25, 3: 0.50, 4: 0.10}     # prima ripetizione di un argomento
 DEFAULT_RECALL = {2: 0.20, 3: 0.70, 4: 0.10}               # tra i ripassi riusciti
@@ -65,8 +65,8 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
         first_probs=None, recall_probs=None, exam: date | None = None) -> list[dict]:
     first_probs = first_probs or DEFAULT_FIRST
     recall_probs = recall_probs or DEFAULT_RECALL
-    sched = Scheduler(desired_retention=retention, learning_steps=(), relearning_steps=(),
-                      maximum_interval=max_interval, enable_fuzzing=False)
+    sched = Scheduler(parameters=memoria.params(), desired_retention=retention, learning_steps=(),
+                      relearning_steps=(), maximum_interval=max_interval, enable_fuzzing=False)
     cal = opts if use_calendar else {"livelli_settimana": {str(i): "normale" for i in range(7)}}
     out = [{"giorno": start + timedelta(days=i), "ripassi": 0.0, "nuovi": 0.0, "dimenticati": 0.0,
             "minuti": 0.0, "p_nuove": 0.0, "p_ripasso": 0.0, "memorizzati": 0.0, "studiati": 0.0} for i in range(days)]

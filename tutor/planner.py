@@ -838,14 +838,16 @@ def local_index(fname: str, text: str, target: int = 2000) -> list[dict]:
         for para in [x for x in re.split(r"\n\s*\n", body) if x.strip()] or [body]:
             # paragrafi enormi (tipici dei PDF): taglia sulle frasi
             paras += re.split(r"(?<=[.!?])\s+", para) if words(para) > target * 1.5 else [para]
+        def join(ps):                       # le tabelle devono restare staccate dal resto
+            return "".join(("\n\n" if i and (ps[i - 1].startswith("|") or p.startswith("|")) else " " if i else "") + p for i, p in enumerate(ps))
         parts, buf = [], []
         for para in paras:
             buf.append(para)
             if words(" ".join(buf)) >= target:
-                parts.append(" ".join(buf))
+                parts.append(join(buf))
                 buf = []
         if buf:
-            parts.append(" ".join(buf))
+            parts.append(join(buf))
         name = title or base
         for k, t in enumerate(parts, 1):
             chs.append({"file": fname, "sezione": "", "titolo": f"{name} – parte {k}" if len(parts) > 1 else name,

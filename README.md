@@ -106,6 +106,19 @@ I pacchetti contengono solo il programma: mai chiave, esami o registrazioni.
    intervallo massimo, fuzz, valutazione automatica col tasto suggerito, sbobina nascosta nei ripassi.
    In 🗓️ Piano e in ⚙️ Opzioni puoi **cancellare**: solo il piano, piano e progressi, oppure l'intero esame.
 
+## Scansioni, tabelle e PowerPoint (facoltativo)
+
+Di base l'app prende il testo dei PDF: le pagine scansionate restano vuote e le tabelle possono uscire mescolate. In
+**Nuovo esame** e in **Argomenti → Aggiungi sbobine** si può installare un componente in più, **Docling** (licenza MIT), che:
+
+- riconosce il testo delle pagine scansionate (su Mac col riconoscimento di macOS, su Windows con RapidOCR), in italiano;
+- ricostruisce le tabelle, riga per riga;
+- apre i **.pptx**: una diapositiva conta come una pagina, note comprese (non legge il testo dentro le immagini).
+
+Tutte le altre pagine restano identiche a prima. La lettura avviene sul computer: Internet serve solo per installarlo.
+Sta nella cartella `lettore`, separato dalle librerie del tutor (`requirements-lettore*.lock`, con impronte); si toglie con
+**Rimuovi il componente**. Senza, tutto funziona come sempre. Gli esami già creati non cambiano mai.
+
 ## Calendario e piano che si adatta
 
 Già quando crei l'esame (e poi in ⚙️ Opzioni) hai un **cursore per ogni giorno della settimana**

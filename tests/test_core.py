@@ -1363,3 +1363,69 @@ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
         ("Concentrato", 250), ("Non concentrato", 100), ("Pausa", 100), ("Concentrato", 150)]
     db.delete_exam(con, eid)
     assert len(f.sessions(con)) == 2
+
+
+# ---------------------------------------------------------------- scansioni, tabelle e PowerPoint
+def _pdf(*texts):
+    """PDF minimo: una pagina per testo; None = pagina con la sola immagine (scansione)."""
+    import io
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    w = PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    for t in texts:
+        p, s = w.add_blank_page(400, 400), DecodedStreamObject()
+        s.set_data(f"BT /F1 9 Tf 20 200 Td ({t or ''}) Tj ET".encode())
+        res = {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        if t is None:
+            res[NameObject("/XObject")] = DictionaryObject()
+        p[NameObject("/Resources")], p[NameObject("/Contents")] = DictionaryObject(res), w._add_object(s)
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+LONG = "La terapia in acuto prevede la trombolisi entro quattro ore e mezza dal momento in cui iniziano i sintomi"
+
+
+def test_scans_are_reported_without_the_reader(monkeypatch):
+    monkeypatch.setattr(text_extract.lettore, "ready", lambda: False)
+    data, notes = _pdf(LONG, None, LONG), []
+    text, pages, _ = text_extract.extract_with_pages("a.pdf", data, notes=notes)
+    assert pages == [19, 0, 19] and text == f"{LONG}\n\n{LONG}"
+    assert "1 pagine su 3" in notes[0] and text_extract.has_scans("a.pdf", data)
+    assert not text_extract.has_scans("a.pdf", _pdf(LONG)) and "pptx" not in text_extract.file_types()
+
+
+def test_reader_changes_only_scans_and_tables(monkeypatch):
+    table = "|Sede|Deficit|\n|-|-|\n|Media|Emiparesi|"
+    read = [{"testo": "altro", "tabelle": 0}, {"testo": "Testo della scansione", "tabelle": 0},
+            {"testo": f"{LONG}\n\n{table}", "tabelle": 1}, {"testo": table, "tabelle": 1}]
+    monkeypatch.setattr(text_extract.lettore, "ready", lambda: True)
+    monkeypatch.setattr(text_extract.lettore, "read", lambda name, data, scans, progress: read if scans == [2] else 1 / 0)
+    notes = []
+    out = text_extract._pdf_pages("a.pdf", _pdf(LONG, None, LONG, LONG), notes=notes)
+    assert out == [LONG, "Testo della scansione", f"{LONG}\n\n{table}", LONG]      # l'ultima perderebbe testo: resta com'era
+    assert "1 pagine scansionate lette, 1 tabelle" in notes[0]
+
+    def broken(*a):
+        raise text_extract.lettore.ReaderError("guasto")
+    monkeypatch.setattr(text_extract.lettore, "read", broken)
+    assert text_extract._pdf_pages("a.pdf", _pdf(LONG, None), notes=notes) == [LONG, ""] and "guasto" in notes[-1]
+
+
+def test_docx_tables_and_local_index_keep_tables():
+    import io
+    from docx import Document
+    d = Document()
+    d.add_paragraph("Prima")
+    t = d.add_table(2, 2)
+    for i, x in enumerate(("Sede", "Deficit", "Media", "Emiparesi")):
+        t.cell(i // 2, i % 2).text = x
+    d.add_paragraph("Dopo")
+    buf = io.BytesIO()
+    d.save(buf)
+    text = text_extract.extract("a.docx", buf.getvalue())
+    assert text == "Prima\n\n|Sede|Deficit|\n|-|-|\n|Media|Emiparesi|\n\nDopo"
+    assert planner.local_index("a.docx", text)[0]["testo"] == text

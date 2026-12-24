@@ -22,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT)]
-FILES = ["app.py", "rubric.json", "requirements.txt", "requirements.lock", "requirements-win.lock", "requirements-voce.lock", "VERSIONE", "NOVITA.txt", "AGGIORNAMENTI.txt", "tutor/*.py", "tutor/*.css", "tutor/*.toml",
+FILES = ["app.py", "rubric.json", "requirements.txt", "requirements.lock", "requirements-win.lock", "requirements-voce.lock", "requirements-lettore.lock", "requirements-lettore-win.lock", "VERSIONE", "NOVITA.txt", "AGGIORNAMENTI.txt", "tutor/*.py", "tutor/*.css", "tutor/*.toml",
          "tools/mac/serve.py", "tools/win/avvia.py"]
 README = """TUTOR AI: PRIMA APERTURA
 

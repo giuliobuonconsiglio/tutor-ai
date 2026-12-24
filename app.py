@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -384,7 +384,7 @@ def pace_feedback(n: int, exam_date: date, opts: dict, estimated: bool = False, 
 # ======================================================================== pagine
 NW_KEYS = ["nw_name", "nw_date", "nw_profile", "nw_nuovi", "nw_maxrev", "nw_f", "nw_hol", "nw_pasted", "nw_use_ai",
            "nw_guide", "nw_ref", "nw_ix_hints", "nw_seq"] + [f"nw{i}" for i in range(7)]
-NW_STATE = ["nw_overrides", "nw_files", "nw_up", "nw_index", "nw_index_sig", "nw_index_mode", "nw_index_err", "nw_ix_v", "nw_pages", "nw_ref_sig", "nw_segs"]
+NW_STATE = ["nw_overrides", "nw_files", "nw_up", "nw_index", "nw_index_sig", "nw_index_mode", "nw_index_err", "nw_ix_v", "nw_pages", "nw_ref_sig", "nw_segs", "nw_notes"]
 
 
 def page_label(c: dict) -> str:
@@ -502,7 +502,7 @@ def reference_input():
     with st.expander(":material/menu_book: Indice di riferimento (facoltativo, consigliato)", expanded=bool(ss.get("nw_ref"))):
         st.caption(REF_HELP)
         ups = st.file_uploader("Carica il PDF (o il testo) con l'indice, es. i riassunti: prendo il sommario dalle prime pagine",
-                               type=["pdf", "docx", "txt", "md"], accept_multiple_files=True, key="nw_ref_up")
+                               type=text_extract.file_types(), accept_multiple_files=True, key="nw_ref_up")
         if ups:
             sig = hashlib.sha1(b"".join(u.name.encode() + hashlib.sha1(u.getvalue()).digest() for u in ups)).hexdigest()
             if ss.get("nw_ref_sig") != sig:
@@ -536,6 +536,49 @@ def keep_new_exam_form():
 def reset_new_exam_form():
     for k in NW_KEYS + NW_STATE:
         st.session_state.pop(k, None)
+
+
+@st.cache_data(show_spinner=False)
+def scans_in(name: str, data: bytes) -> bool:
+    try:
+        return text_extract.has_scans(name, data)
+    except Exception:                       # file illeggibile: lo dirà l'analisi
+        return False
+
+
+def reader_box(files: list[tuple[str, bytes]]):
+    """Componente facoltativo per scansioni, tabelle e PowerPoint: installazione e stato."""
+    ss = st.session_state
+    if msg := ss.pop("reader_msg", None):
+        st.success(msg)
+    if lettore.ready():
+        with st.expander(":material/document_scanner: Scansioni, tabelle e PowerPoint: attivo"):
+            st.caption("Le pagine scansionate e le tabelle dei PDF vengono lette sul tuo computer, senza mandare i file a nessuno. "
+                       "La prima lettura di un file richiede qualche minuto in più.")
+            if st.button("Rimuovi il componente", icon=":material/delete:", key="reader_rm",
+                         help="Libera spazio. Esami e capitoli già creati non cambiano."):
+                lettore.remove()
+                st.rerun()
+        return
+    scans = [n for n, b in files if scans_in(n, b)]
+    if scans:
+        st.warning("Contiene pagine scansionate, che senza il componente qui sotto non vengono lette: " + ", ".join(scans)
+                   if lettore.supported() else "Contiene pagine scansionate, che l'app non può leggere: " + ", ".join(scans))
+    if not lettore.supported():
+        return
+    with st.expander(":material/document_scanner: Leggi anche scansioni, tabelle e PowerPoint (facoltativo)", expanded=bool(scans)):
+        st.caption("Un componente in più, Docling, riconosce il testo delle pagine scansionate, ricostruisce le tabelle dei PDF e apre i "
+                   "PowerPoint. Lavora sul tuo computer. Scarica circa 0,7 GB una volta sola e ne occupa meno di 2. Vale per le "
+                   "sbobine che carichi da adesso: gli esami già creati non cambiano.")
+        if st.button("Installa", type="primary", icon=":material/download:", key="reader_go"):
+            bar = st.progress(0.0, "Comincio… Resta su questa pagina finché non ha finito.")
+            try:
+                lettore.install(bar.progress)
+            except (lettore.ReaderError, OSError) as e:
+                st.error(f"Installazione non riuscita: {e}. Controlla la connessione e riprova.")
+            else:
+                ss["reader_msg"] = "Componente installato: adesso leggo anche scansioni, tabelle e PowerPoint."
+                st.rerun()
 
 
 def page_new_exam():
@@ -587,7 +630,7 @@ def page_new_exam():
     cal_opts = {"livelli_settimana": levels, "fattore_ridotto": fattore, "nuovi_al_giorno": nuovi,
                 "giorni_speciali": {**{d: "riposo" for d in hol}, **ov}}
     kept = ss.setdefault("nw_files", {})   # i file caricati restano qui anche cambiando pagina
-    up = st.file_uploader("Sbobine (.pdf, .docx, .txt, .md) — anche più file", type=["pdf", "docx", "txt", "md"],
+    up = st.file_uploader(f"Sbobine ({', '.join('.' + t for t in text_extract.file_types())}) — anche più file", type=text_extract.file_types(),
                           accept_multiple_files=True, key=f"nw_up_{ss.setdefault('nw_up', 0)}")
     for f in up or []:
         kept[f.name] = f.getvalue()
@@ -599,6 +642,7 @@ def page_new_exam():
             ss["nw_up"] += 1
             st.rerun()
     files = [SimpleNamespace(name=n, getvalue=(lambda b=b: b)) for n, b in kept.items()]
+    reader_box([(f.name, f.getvalue()) for f in files])
     pasted = st.text_area("…oppure incolla il testo", height=120, key="nw_pasted")
     use_ai = st.checkbox("Usa DeepSeek per creare il piano di studio", key="nw_use_ai", disabled=not has_key(),
                          help="Senza chiave API: piano automatico in ordine.")
@@ -623,11 +667,12 @@ def page_new_exam():
     if c1.button(":material/toc: Analizza le sbobine con DeepSeek" if not index or stale else ":material/refresh: Rifai l'indice con DeepSeek",
                  type="primary" if (not index or stale) else "secondary", disabled=not (sources and has_key())):
         ss.pop("nw_index_err", None)
-        chapters = []
+        chapters, notes = [], []
         bar = st.progress(0.0, "Leggo le sbobine…")
         try:
             for k, (fname, data) in enumerate(sources):
-                text, pw, _ = text_extract.extract_with_pages(fname, data)
+                text, pw, _ = text_extract.extract_with_pages(fname, data, notes=notes, progress=lambda i, n, k=k, fname=fname: bar.progress(
+                    k / len(sources) * 0.9, f"Leggo scansioni e tabelle di «{fname}»: pagina {i} di {n}"))
                 ss.setdefault("nw_pages", {})[fname] = pw
                 chapters += planner.build_index(
                     fname, text, progress=lambda i, n, k=k, fname=fname: bar.progress(
@@ -635,6 +680,7 @@ def page_new_exam():
         except planner.IndexError_ as err:
             ss["nw_index_err"] = str(err)
         else:
+            ss["nw_notes"] = notes
             bar.progress(0.95, f"DeepSeek riunisce {len(chapters)} sezioni nei capitoli d'esame…")
             ss["nw_segs"] = [dict(c) for c in chapters]
             try:
@@ -647,11 +693,14 @@ def page_new_exam():
         st.rerun()
     if c2.button("Dividi senza DeepSeek", disabled=not sources,
                  help="Per titoli e blocchi di ~2000 parole: meno preciso, da usare solo se DeepSeek non è disponibile."):
-        chapters = []
+        chapters, notes = [], []
+        bar = st.progress(0.0, "Leggo le sbobine…")
         for fname, data in sources:
-            text, pw, _ = text_extract.extract_with_pages(fname, data)
+            text, pw, _ = text_extract.extract_with_pages(fname, data, notes=notes, progress=lambda i, n, fname=fname: bar.progress(
+                i / n, f"Leggo scansioni e tabelle di «{fname}»: pagina {i} di {n}"))
             ss.setdefault("nw_pages", {})[fname] = pw
             chapters += planner.local_index(fname, text)
+        ss["nw_notes"] = notes
         ss.update(nw_index=[dict(c, incl=True) for c in chapters], nw_index_sig=sig, nw_index_mode="senza DeepSeek",
                   nw_segs=[dict(c) for c in chapters])
         ss.pop("nw_index_err", None)
@@ -669,6 +718,8 @@ def page_new_exam():
         st.warning("Hai cambiato le sbobine dopo l'analisi: rifai l'indice prima di creare l'esame.")
     index = ss.get("nw_index") or []
     if index and not stale:
+        for n in ss.get("nw_notes") or []:
+            st.info(n)
         index_editor()
         index = planner.assign_pages(ss["nw_index"], ss.get("nw_pages", {}))
         chosen = [c for c in index if c.get("incl", True)]
@@ -995,17 +1046,18 @@ def page_topics(ex):
         st.success(msg)
     chs = db.chapters(con, ex["id"])
     with st.expander(":material/add: Aggiungi sbobine a questo esame"):
-        files = st.file_uploader("File", type=["pdf", "docx", "txt", "md"], accept_multiple_files=True, key="addf")
+        files = st.file_uploader("File", type=text_extract.file_types(), accept_multiple_files=True, key="addf")
+        reader_box([(f.name, f.getvalue()) for f in files or []])
         c1, c2 = st.columns(2)
         ai_go = c1.button("Aggiungi (indice con DeepSeek)", type="primary", disabled=not (files and has_key()))
         local_go = c2.button("Aggiungi senza DeepSeek", disabled=not files)
         if ai_go or local_go:
-            new = []
+            new, notes = [], []
             try:
                 with st.spinner("DeepSeek legge le sbobine e crea l'indice dei capitoli…" if ai_go else "Divido…"):
                     pmap = {}
                     for f in files:
-                        text, pmap[f.name], _ = text_extract.extract_with_pages(f.name, f.getvalue())
+                        text, pmap[f.name], _ = text_extract.extract_with_pages(f.name, f.getvalue(), notes=notes)
                         new += planner.build_index(f.name, text) if ai_go else planner.local_index(f.name, text)
                     if ai_go:
                         new = planner.group_index(new, reference=ex["options"].get("indice_riferimento", ""),
@@ -1020,7 +1072,7 @@ def page_topics(ex):
                                    c.get("pag_a"))
                     n += 1
                 build_plan(ex["id"], has_key())
-                st.session_state["last_done"] = f"Aggiunti {len(new)} capitoli."
+                st.session_state["last_done"] = " ".join([f"Aggiunti {len(new)} capitoli.", *notes])
                 st.rerun()
     c1, c2 = st.columns([2, 1.6], vertical_alignment="bottom")
     find = c1.text_input("Cerca", placeholder="Cerca un argomento", icon=":material/search:", label_visibility="collapsed", key="tp_find")
@@ -2023,7 +2075,7 @@ def page_asked(ex):
         v = ss.get("as_v", 0)
         text = st.text_area("Domande", height=220, key=f"as_t{v}",
                             placeholder="Es.\nIctus ischemico, terapia in acuto x3\nIdrocefalo normoteso e poi i tumori extra-assiali")
-        ups = st.file_uploader("Oppure carica un file", type=["pdf", "docx", "txt", "md"], accept_multiple_files=True, key=f"as_f{v}")
+        ups = st.file_uploader("Oppure carica un file", type=text_extract.file_types(), accept_multiple_files=True, key=f"as_f{v}")
         if st.button("Collega ai capitoli", type="primary", disabled=not (chs and has_key())):
             try:
                 full = "\n".join([text] + [text_extract.extract(u.name, u.getvalue()) for u in ups]).strip()

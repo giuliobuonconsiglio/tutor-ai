@@ -1,0 +1,23 @@
+name: Prova lettore
+# Installa da zero il componente per scansioni, tabelle e PowerPoint e legge file di esempio. Non pubblica niente.
+on:
+  workflow_dispatch:
+  push:
+    paths: ["tutor/lett*.py", "tutor/text_extract.py", "requirements-lettore*.lock", "tools/prova_lettore.py", ".github/workflows/lettore.yml"]
+permissions:
+  contents: read
+jobs:
+  prova:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q python-dotenv pypdf python-docx pillow
+      - run: python tools/prova_lettore.py

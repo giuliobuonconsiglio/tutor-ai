@@ -68,9 +68,10 @@ def build(dest: Path, resources: Path | None = None) -> Path:
         (app / "Contents/Resources").mkdir()
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info(shared=bool(resources))))
         icon().save(app / "Contents/Resources/icon.icns")
+        shutil.copytree(HERE / "Iridi.mlpackage", app / "Contents/Resources/Iridi.mlpackage")     # riconosce gli occhi, vedi sguardo.swift
         if resources:
             shutil.copytree(resources, app / "Contents/Resources", dirs_exist_ok=True)
-        subprocess.run(["swiftc", "-O", "-target", f"arm64-apple-macos{MACOS}", "-swift-version", "5", "-o", str(app / "Contents/MacOS" / NAME), str(HERE / "main.swift"), str(HERE / "concentrazione.swift")], check=True)
+        subprocess.run(["swiftc", "-O", "-target", f"arm64-apple-macos{MACOS}", "-swift-version", "5", "-o", str(app / "Contents/MacOS" / NAME), str(HERE / "main.swift"), str(HERE / "concentrazione.swift"), str(HERE / "sguardo.swift")], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
         dest.mkdir(parents=True, exist_ok=True)
         if target.exists():                 # solo una versione precedente di questa stessa app

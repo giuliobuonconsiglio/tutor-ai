@@ -271,13 +271,14 @@ modello. Le ritrovi in 📈 Statistiche, nello storico.
 
 ## 👁️ Concentrazione (solo app per Mac)
 
-**👁️ Concentrazione** usa la webcam per capire se stai guardando lo schermo, anche mentre studi in un'altra app: posizione della testa,
-direzione degli occhi, occhi chiusi, nessuno davanti. Quando ti distrai compare un **meme** o un **video** scelto da te, oppure suona una
+**👁️ Concentrazione** usa la webcam per capire se stai guardando lo schermo, anche mentre studi in un'altra app: segue la
+**direzione degli occhi** (le iridi, compensando la testa: girarla mentre guardi lo schermo non conta), gli occhi chiusi e se non c'è nessuno. La prima
+volta si calibra seguendo dei puntini; *Vedi dove guardo* mostra un puntino che segue lo sguardo. L'errore è di qualche centimetro. Quando ti distrai compare un **meme** o un **video** scelto da te, oppure suona una
 **suoneria** (tua o del Mac), finché non torni a guardare; puoi anche solo contare il tempo. Con *Studio su carta* guardare il foglio vale come
 concentrazione. **Statistiche** riporta tempo concentrato e non concentrato, per giorno, per esame e per sessione, e che cosa ti ha distratto.
 
-Il riconoscimento usa Vision di Apple e gira tutto sul Mac: le immagini della webcam non vengono salvate né inviate. Il codice è in
-`tools/mac/concentrazione.swift` (webcam, misura, avvisi) e `tutor/concentrazione.py` (archivio e statistiche). Prove senza webcam:
+Gira tutto sul Mac: le immagini della webcam non vengono salvate né inviate. Le iridi le trova `tools/mac/Iridi.mlpackage`, cioè il Face Landmarker di
+Google MediaPipe (licenza Apache 2.0) convertito in Core ML. Il codice è in `tools/mac/sguardo.swift` (dove guardi), `tools/mac/concentrazione.swift` (misura, avvisi) e `tutor/concentrazione.py` (archivio e statistiche). Prove senza webcam:
 `"Tutor AI.app/Contents/MacOS/Tutor AI" --prova-concentrazione [foto…]`.
 
 ## Carico previsto in pagine

@@ -2545,7 +2545,7 @@ FOCUS_COLORS = {"Concentrato": "#008bab", "Non concentrato": "#d07a22", "Pausa":
 
 
 def page_focus(ex):
-    head("Concentrazione", "La webcam controlla se stai guardando lo schermo, misura il tempo e ti richiama quando ti distrai.")
+    head("Concentrazione", "La webcam segue i tuoi occhi: misura quanto tempo guardi lo schermo e ti richiama quando ti distrai.")
     if (n := concentrazione.collect(con)) and st.session_state.pop("focus_end", None):
         st.success("Sessione salvata: la trovi in «Statistiche».")
     t1, t2 = st.tabs([":material/visibility: Sessione", ":material/bar_chart: Statistiche"])
@@ -2580,7 +2580,7 @@ def focus_live(eid: int):
     s = concentrazione.state()
     phase, ss = s["fase"], st.session_state
     was, ss["focus_phase"] = ss.get("focus_phase"), phase
-    if was not in (None, "fermo", "errore", "permesso") and phase in ("fermo", "errore"):       # finita, anche dalla barra dei menu
+    if was in ("attivo", "pausa", "lontano") and phase in ("fermo", "errore"):       # finita, anche dalla barra dei menu
         ss["focus_end"] = True
         st.rerun(scope="app")
     if msg := ss.pop("focus_msg", None):
@@ -2590,15 +2590,26 @@ def focus_live(eid: int):
             if phase == "errore":
                 st.error(s.get("messaggio") or "La webcam non è partita.")
             a, b = st.columns([3, 1.2], vertical_alignment="center")
-            a.markdown("### Pronto a studiare?\nAll'inizio guarda lo schermo per qualche secondo: l'app impara la tua posizione. Poi puoi "
-                       "anche passare a un'altra app, la misura continua.")
+            ready = s.get("calibrato")
+            a.markdown("### Pronto a studiare?\n" + ("Si comincia con un puntino da guardare per un paio di secondi." if ready else
+                       "La prima volta segui con gli occhi dei puntini per circa 25 secondi: l'app impara il tuo sguardo.")
+                       + " Poi puoi anche passare a un'altra app, la misura continua.")
             b.button("Inizia", type="primary", icon=":material/play_arrow:", width="stretch", on_click=focus_send, args=("avvia", eid))
+            a, b, _ = st.columns([1.3, 1, 1])
+            a.button("Vedi dove guardo", icon=":material/my_location:", width="stretch", on_click=focus_send, args=("mirino",),
+                     help="Un puntino segue i tuoi occhi sullo schermo per 30 secondi: serve a controllare che funzioni.")
+            if ready:
+                b.button("Rifai la calibrazione", icon=":material/center_focus_strong:", width="stretch", on_click=focus_send, args=("calibra",),
+                         help="Se il puntino non segue bene i tuoi occhi, o se cambi postazione, occhiali o luce.")
         elif phase == "permesso":
             st.markdown("### Il Mac ti chiede il permesso\nPremi **Consenti** nella finestra che è comparsa, così l'app può usare la webcam.")
             st.button("Annulla", on_click=focus_send, args=("fine",))
         elif phase == "calibra":
-            st.markdown("### Guarda lo schermo…\nSiediti come quando studi e leggi questa riga: bastano pochi secondi.")
+            st.markdown("### Segui il puntino\nSiediti come quando studi e seguilo solo con gli occhi.")
             st.button("Annulla", on_click=focus_send, args=("fine",))
+        elif phase == "mirino":
+            st.markdown("### Il puntino segue i tuoi occhi\nGuarda in vari punti dello schermo, anche girando un po' la testa. Diventa arancione quando guardi fuori.")
+            st.button("Chiudi", on_click=focus_send, args=("fine",))
         else:
             title = {"pausa": "In pausa", "lontano": "In pausa: non ti vedo da un po'"}.get(phase) or \
                 ("Stai ripetendo a voce" if s.get("registra") else "Concentrato" if s["concentrato"] else "Ti sei distratto")
@@ -2681,7 +2692,8 @@ def focus_options():
         st.segmented_control("Sensibilità", ["bassa", "media", "alta"], default=o["sensibilita"], format_func=str.capitalize, key="fo_sens", required=True,
                              on_change=focus_changed, args=("sensibilita", "fo_sens"),
                              help="Se ti richiama mentre studi abbassala; se non si accorge che ti distrai alzala.")
-    st.caption("Le immagini della webcam vengono analizzate sul Mac e buttate subito: non sono salvate né inviate. Un'occhiata sotto i 2 secondi non conta. "
+    st.caption("Le immagini della webcam vengono analizzate sul Mac e buttate subito: non sono salvate né inviate. Conta dove guardano gli occhi, non dove è girata la testa. "
+               "Un'occhiata sotto i 2 secondi non conta. "
                "Mentre registri una ripetizione guardare altrove non è una distrazione. Se ti allontani per più di 5 minuti la sessione va in pausa da sola.")
 
 

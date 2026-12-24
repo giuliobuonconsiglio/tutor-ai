@@ -1,6 +1,6 @@
-"""Sessioni di concentrazione: la webcam (solo nell'app Mac) capisce se guardi lo schermo, misura il tempo e ti richiama.
+"""Sessioni di concentrazione: la webcam (solo nell'app Mac) segue gli occhi, capisce se guardi lo schermo, misura il tempo e ti richiama.
 
-La webcam la usa l'app, vedi tools/mac/concentrazione.swift; qui c'è quello che serve alla pagina. I due si parlano con dei
+La webcam la usa l'app, vedi tools/mac/concentrazione.swift e sguardo.swift; qui c'è quello che serve alla pagina. I due si parlano con dei
 file nella cartella data/concentrazione: comando.json (scritto qui), stato.json e sessioni/*.json (scritti dall'app).
 """
 from __future__ import annotations
@@ -99,7 +99,7 @@ def for_app(o: dict) -> dict:
 
 # ------------------------------------------------------------------ comandi e stato
 def send(action: str, exam_id: int | None = None) -> str:
-    """avvia, pausa, riprendi, fine, prova, ferma_prova, opzioni (solo per aggiornarle a sessione aperta)"""
+    """avvia, calibra, mirino, pausa, riprendi, fine, prova, ferma_prova, opzioni (solo per aggiornarle a sessione aperta)"""
     cid = f"{time.time_ns()}-{random.randrange(10**6)}"
     folder().mkdir(parents=True, exist_ok=True)
     tmp = folder() / "comando.tmp"

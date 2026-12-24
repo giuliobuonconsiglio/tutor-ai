@@ -1,85 +1,36 @@
 // Concentrazione: la webcam guarda dove guardi, misura il tempo e ti richiama con un meme, un video o una suoneria.
-// I fotogrammi vengono analizzati qui con Vision (Apple) e buttati subito: niente viene salvato o mandato in rete.
+// Dove guardi lo calcola sguardo.swift. I fotogrammi vengono buttati subito: niente viene salvato o mandato in rete.
 // La pagina «Concentrazione» parla con questa parte con tre file, vedi tutor/concentrazione.py:
 //   comando.json (dalla pagina), stato.json (verso la pagina), sessioni/*.json (i risultati).
 import AppKit
 import AVFoundation
 import AVKit
-import Vision
-
-// MARK: che cosa si vede in un fotogramma
-
-struct Look {
-    var yaw = 0.0, pitch = 0.0      // gradi; pitch positivo = testa verso il basso
-    var gaze = 0.5                  // pupilla nell'occhio, da 0 a 1 in orizzontale
-    var open = 0.3                  // altezza dell'occhio rispetto alla larghezza
-}
 
 enum Reason: String { case assente, testa, giu, occhi, chiusi }
-
-func readLook(_ handler: VNImageRequestHandler, size: CGSize) -> Look? {
-    let find = VNDetectFaceRectanglesRequest()
-    find.revision = VNDetectFaceRectanglesRequestRevision3          // l'unica che dà anche il pitch
-    guard (try? handler.perform([find])) != nil,
-          let face = find.results?.max(by: { $0.boundingBox.width < $1.boundingBox.width }), face.boundingBox.width > 0.06 else { return nil }
-    var look = Look()
-    look.yaw = (face.yaw?.doubleValue ?? 0) * 180 / .pi
-    look.pitch = (face.pitch?.doubleValue ?? 0) * 180 / .pi
-    let marks = VNDetectFaceLandmarksRequest()
-    marks.inputFaceObservations = [face]
-    guard (try? handler.perform([marks])) != nil, let m = marks.results?.first?.landmarks else { return look }
-    var gazes: [Double] = [], opens: [Double] = []
-    for (eye, pupil) in [(m.leftEye, m.leftPupil), (m.rightEye, m.rightPupil)] {
-        guard let points = eye?.pointsInImage(imageSize: size), let p = pupil?.pointsInImage(imageSize: size).first,
-              let x0 = points.map(\.x).min(), let x1 = points.map(\.x).max(), x1 - x0 > 2,
-              let y0 = points.map(\.y).min(), let y1 = points.map(\.y).max() else { continue }
-        gazes.append(Double((p.x - x0) / (x1 - x0)))
-        opens.append(Double((y1 - y0) / (x1 - x0)))
-    }
-    if !gazes.isEmpty {
-        look.gaze = gazes.reduce(0, +) / Double(gazes.count)
-        look.open = opens.reduce(0, +) / Double(opens.count)
-    }
-    return look
-}
 
 // MARK: concentrato o no (solo calcoli: si prova con --prova-concentrazione)
 
 struct Judge {
-    var base = Look()               // com'eri mentre guardavi lo schermo, all'inizio
-    var start = Look()
+    var gaze = Gaze()
+    var areas = [NSRect(x: -1, y: -1, width: 2, height: 2)]     // gli schermi
     var paper = false               // studio su carta: guardare in basso va bene
     var scale = 1.0                 // sensibilità: più piccolo = più severo
-
-    init(_ looks: [Look] = [Look()], paper: Bool = false, sensitivity: String = "media") {
-        func median(_ k: KeyPath<Look, Double>) -> Double { looks.map { $0[keyPath: k] }.sorted()[looks.count / 2] }
-        base = Look(yaw: median(\.yaw), pitch: median(\.pitch), gaze: median(\.gaze), open: median(\.open))
-        start = base
-        self.paper = paper
-        scale = ["bassa": 1.35, "alta": 0.75][sensitivity] ?? 1
-    }
+    private var recent: [SIMD2<Double>] = []
+    private(set) var point: SIMD2<Double>?
 
     /// nil = sta studiando
-    func reason(_ look: Look?) -> Reason? {
-        guard let l = look else { return .assente }
-        if abs(l.yaw - base.yaw) > 26 * scale { return .testa }
-        let down = l.pitch - base.pitch
-        if down < -20 * scale { return .testa }
-        if paper { return nil }     // con la testa sul foglio gli occhi sembrano chiusi: non si possono giudicare
-        if down > 17 * scale { return .giu }
-        if abs(l.gaze - base.gaze) > 0.19 * scale { return .occhi }
-        if l.open < base.open * (1 - 0.5 * min(scale, 1.2)) { return .chiusi }
-        return nil
-    }
-
-    /// Ci si sposta sulla sedia: il riferimento segue piano, ma non si allontana troppo da quello iniziale.
-    mutating func follow(_ l: Look, _ dt: Double) {
-        let k = min(dt / 120, 0.05)
-        func near(_ now: Double, _ new: Double, _ first: Double, _ room: Double) -> Double { min(max(now + k * (new - now), first - room), first + room) }
-        base.yaw = near(base.yaw, l.yaw, start.yaw, 10)
-        base.pitch = near(base.pitch, l.pitch, start.pitch, 8)
-        base.gaze = near(base.gaze, l.gaze, start.gaze, 0.06)
-        base.open = near(base.open, l.open, start.open, start.open * 0.25)
+    mutating func reason(_ look: Look?) -> Reason? {
+        guard let l = look else { recent = []; point = nil; return .assente }
+        if l.open < gaze.open * 0.4 { return paper ? nil : .chiusi }        // con lo sguardo sul foglio le palpebre sembrano chiuse
+        recent = Array((recent + [gaze.point(l)]).suffix(5))
+        func median(_ v: [Double]) -> Double { v.sorted()[v.count / 2] }
+        let p = SIMD2(median(recent.map(\.x)), median(recent.map(\.y)))      // l'occhio salta di continuo, la mediana no
+        point = p
+        // La misura sbaglia di qualche centimetro: fuori dallo schermo vuol dire fuori con un margine.
+        if areas.contains(where: { p.x > $0.minX - 0.45 * scale && p.x < $0.maxX + 0.45 * scale && p.y > $0.minY - 0.8 * scale && p.y < $0.maxY + 0.6 * scale }) { return nil }
+        let low = p.y > (areas.map(\.maxY).max() ?? 1)
+        if paper, low, abs(p.x) < 2.6 { return nil }
+        return low && abs(p.x) < 2.2 ? .giu : .occhi
     }
 }
 
@@ -156,48 +107,6 @@ struct Meter {
         state = .focused
         awayFor = 0
         segments.append((t, .focused))
-    }
-}
-
-// MARK: webcam
-
-final class Eyes: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-    private let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "tutor.sguardo", qos: .userInitiated)
-    private var last = 0.0
-    var seen: ((Look?) -> Void)?            // chiamata sul filo principale, circa 5 volte al secondo
-
-    func start() throws {
-        if session.inputs.isEmpty {
-            // Prima la webcam del Mac: quella predefinita può essere un iPhone vicino.
-            guard let cam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified) ?? AVCaptureDevice.default(for: .video) else {
-                throw NSError(domain: "tutor", code: 1, userInfo: [NSLocalizedDescriptionKey: "Non trovo nessuna webcam."])
-            }
-            let input = try AVCaptureDeviceInput(device: cam)
-            let output = AVCaptureVideoDataOutput()
-            output.alwaysDiscardsLateVideoFrames = true
-            output.setSampleBufferDelegate(self, queue: queue)
-            session.beginConfiguration()
-            defer { session.commitConfiguration() }
-            if session.canSetSessionPreset(.vga640x480) { session.sessionPreset = .vga640x480 }
-            guard session.canAddInput(input), session.canAddOutput(output) else {
-                throw NSError(domain: "tutor", code: 2, userInfo: [NSLocalizedDescriptionKey: "La webcam non si può usare in questo momento."])
-            }
-            session.addInput(input)
-            session.addOutput(output)
-        }
-        queue.async { self.session.startRunning() }
-    }
-
-    func stop() { queue.async { self.session.stopRunning() } }
-
-    func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - last >= 0.19, let image = CMSampleBufferGetImageBuffer(buffer) else { return }
-        last = now
-        let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
-        let look = readLook(VNImageRequestHandler(cvPixelBuffer: image, orientation: .up), size: size)
-        DispatchQueue.main.async { self.seen?(look) }
     }
 }
 
@@ -349,7 +258,7 @@ final class Alarm {
 // MARK: la sessione
 
 final class Focus: NSObject {
-    enum Phase: String { case idle = "fermo", permission = "permesso", calibrate = "calibra", active = "attivo", paused = "pausa", gone = "lontano", failed = "errore" }
+    enum Phase: String { case idle = "fermo", pointer = "mirino", permission = "permesso", calibrate = "calibra", active = "attivo", paused = "pausa", gone = "lontano", failed = "errore" }
 
     let folder: URL
     var recording: () -> Bool = { false }           // registri una ripetizione: guardare altrove mentre si pensa è normale
@@ -362,7 +271,14 @@ final class Focus: NSObject {
     private var meter = Meter()
     private var options: [String: Any] = [:]
     private var exam: Any = NSNull()
-    private var looks: [Look] = []
+    private enum Goal { case session, calibrate, pointer }
+    private struct Step { let x: Double, y: Double, seconds: Double, text: String, small: String }
+    private var goal = Goal.session
+    private let dots = Dots()
+    private var screen = NSScreen.screens[0]
+    private var steps: [Step] = [], step = 0, stepSince = 0.0
+    private var quick = false                       // solo il puntino al centro
+    private var samples: [Gaze.Sample] = []
     private var uid = ""
     private var began = Date()
     private var startUp = 0.0, last = 0.0, lastFace = 0.0, phaseSince = 0.0, savedAt = 0.0, faceFor = 0.0
@@ -390,7 +306,7 @@ final class Focus: NSObject {
 
     private var up: Double { ProcessInfo.processInfo.systemUptime }
     private var offset: Double { Date().timeIntervalSince(began) }
-    private var running: Bool { [.calibrate, .active, .paused, .gone].contains(phase) }
+    private var running: Bool { [.calibrate, .pointer, .active, .paused, .gone].contains(phase) }
 
     // comandi della pagina
     private func readCommand() -> [String: Any]? {
@@ -403,7 +319,9 @@ final class Focus: NSObject {
             command = id
             if let o = c["opzioni"] as? [String: Any] { options = o; tune() }
             switch c["azione"] as? String {
-            case "avvia": exam = c["esame"] ?? NSNull(); begin()
+            case "avvia": exam = c["esame"] ?? NSNull(); begin(.session)
+            case "calibra": begin(.calibrate)
+            case "mirino": begin(.pointer)
             case "pausa": pause()
             case "riprendi": resume()
             case "fine": finish()
@@ -418,9 +336,11 @@ final class Focus: NSObject {
             message = "Non arrivano immagini dalla webcam: forse la sta usando un'altra app. Il tempo è fermo."
             alarm.hide()
         }
-        if phase == .calibrate, looks.isEmpty, now - phaseSince > 25 { fail("Non vedo il tuo viso. Controlla la luce e che la webcam ti inquadri, poi riprova.") }
+        if phase == .pointer, now - phaseSince > 30 { finish() }
+        if phase == .calibrate, samples.isEmpty, now - phaseSince > 25 { fail("Non vedo il tuo viso. Controlla la luce e che la webcam ti inquadri, poi riprova.") }
         beat += 1
         if beat % 2 == 0, phase != .idle, phase != .failed { writeState(); updateStatus() }
+        if phase == .active, beat % 10 == 0 { judge.areas = screenAreas(screen) }
         if running, uid != "", now - savedAt > 5 { save(done: false) }
     }
 
@@ -429,8 +349,9 @@ final class Focus: NSObject {
         judge.scale = ["bassa": 1.35, "alta": 0.75][options["sensibilita"] as? String ?? ""] ?? 1
     }
 
-    private func begin() {
+    private func begin(_ what: Goal) {
         guard !running, phase != .permission else { return }
+        goal = what
         alarm.hide()
         message = ""
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -450,6 +371,7 @@ final class Focus: NSObject {
 
     private func fail(_ text: String) {
         eyes.stop()
+        dots.close()
         phase = .failed
         message = text
         stopExtras()
@@ -457,15 +379,99 @@ final class Focus: NSObject {
     }
 
     private func calibrate() {
-        looks = []
+        samples = []
         uid = ""
         last = 0
+        eyes.pace = 0.06
         do { try eyes.start() } catch { fail(error.localizedDescription); return }
         phase = .calibrate
         phaseSince = up
+        screen = NSScreen.main ?? NSScreen.screens[0]
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Sessione di concentrazione")
+        let size = screenSize(screen)
+        quick = false
+        if goal != .calibrate, let old = savedGaze(), abs(old.screen[0] - size[0]) < 5, abs(old.screen[1] - size[1]) < 5 {
+            judge.gaze = old
+            quick = true
+        }
+        let follow = "Segui il puntino solo con gli occhi"
+        let cancel = "Esc per annullare"
+        steps = quick ? [Step(x: 0, y: 0, seconds: 2.4, text: "Guarda il puntino", small: cancel)] :
+            [Step(x: 0, y: 0, seconds: 2.6, text: "Guarda il puntino e tieni ferma la testa", small: cancel)]
+            + [(-0.9, -0.88), (0, -0.88), (0.9, -0.88), (0.9, 0.88), (0, 0.88), (-0.9, 0.88)].map { Step(x: $0.0, y: $0.1, seconds: 1.9, text: follow, small: cancel) }
+            + [Step(x: 0, y: 0, seconds: 5, text: "Continua a guardare il puntino e gira piano la testa a destra e a sinistra", small: cancel),
+               Step(x: 0, y: 0, seconds: 5, text: "Sempre con gli occhi sul puntino, muovi piano la testa su e giù", small: cancel)]
+        step = 0
+        stepSince = 0
+        dots.open(on: screen, clear: false) { [weak self] in self?.finish() }
+        showStep()
         buildStatus()
         writeState()
+    }
+
+    private func showStep() {
+        let s = steps[step]
+        dots.view.dot = NSPoint(x: s.x, y: s.y)
+        dots.view.text = s.text
+        dots.view.small = s.small
+        dots.view.needsDisplay = true
+    }
+
+    /// Una misura durante i puntini. Il primo pezzo di ogni passo si butta: l'occhio sta ancora arrivando.
+    private func collect(_ look: Look?, _ now: Double) {
+        if stepSince == 0 {                         // si parte quando la webcam è accesa e ti vede
+            if look == nil || now - phaseSince < 1 { return }
+            stepSince = now
+        }
+        let s = steps[step]
+        if let l = look, now - stepSince > (step == 0 && !quick ? 1.2 : 0.8) { samples.append(.init(look: l, target: SIMD2(s.x, s.y))) }
+        guard now - stepSince >= s.seconds else { return }
+        step += 1
+        stepSince = now
+        if step < steps.count { showStep(); return }
+        dots.close()
+        if quick {
+            guard samples.count >= 6 else { fail("Non vedo bene i tuoi occhi. Controlla la luce e che la webcam ti inquadri, poi riprova."); return }
+            judge.gaze.recenter(samples.map(\.look))
+        } else {
+            guard let g = Gaze.fit(samples, screen: screenSize(screen)), g.error < 0.5 else {
+                fail("La calibrazione non è riuscita: serve più luce sul viso, oppure gli occhi si sono staccati dal puntino. Riprova.")
+                return
+            }
+            judge.gaze = g
+            if let data = try? JSONEncoder().encode(g) { try? data.write(to: folder.appendingPathComponent("calibrazione.json"), options: .atomic) }
+        }
+        judge.areas = screenAreas(screen)
+        tune()
+        switch goal {
+        case .calibrate, .pointer:                  // dopo la calibrazione si vede subito se funziona
+            phase = .pointer
+            phaseSince = now
+            dots.open(on: screen, clear: true) { [weak self] in self?.finish() }
+            dots.view.text = "Il puntino segue i tuoi occhi: si ferma da solo dopo 30 secondi"
+        case .session: startSession(now)
+        }
+        writeState()
+    }
+
+    private func savedGaze() -> Gaze? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("calibrazione.json")) else { return nil }
+        guard let g = try? JSONDecoder().decode(Gaze.self, from: data), g.x.count == 3, g.y.count == 3, g.screen.count == 2 else { return nil }
+        return g
+    }
+
+    private func startSession(_ now: Double) {
+        eyes.pace = 0.19
+        meter = Meter()
+        began = Date()
+        startUp = now
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        uid = f.string(from: began)
+        savedAt = now
+        alarmed = false
+        phase = .active
     }
 
     private func see(_ look: Look?) {
@@ -476,27 +482,20 @@ final class Focus: NSObject {
         if look != nil { lastFace = now }
         switch phase {
         case .calibrate:
-            if let l = look, now - phaseSince > 1.5 { looks.append(l) }     // il primo secondo la webcam regola la luce
-            guard looks.count >= 15 else { return }
-            judge = Judge(looks)
-            tune()
-            meter = Meter()
-            began = Date()
-            startUp = now
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.dateFormat = "yyyyMMdd-HHmmss"
-            uid = f.string(from: began)
-            savedAt = now
-            alarmed = false
-            phase = .active
-            writeState()
+            collect(look, now)
+        case .pointer:
+            let why = judge.reason(look)
+            if let p = judge.point, look != nil {
+                dots.view.dot = NSPoint(x: min(max(p.x, -0.98), 0.98), y: min(max(p.y, -0.97), 0.97))
+            } else { dots.view.dot = nil }
+            dots.view.radius = 20
+            dots.view.color = why == nil ? NSColor(calibratedRed: 0, green: 0.62, blue: 0.75, alpha: 1) : NSColor(calibratedRed: 0.9, green: 0.45, blue: 0.1, alpha: 1)
+            dots.view.needsDisplay = true
         case .active:
             let mic = recording()
             let why = mic ? nil : judge.reason(look)
             lastReason = why
             meter.tick(dt, at: offset, why)
-            if let l = look, why == nil, !mic { judge.follow(l, dt) }
             if meter.state == .focused {
                 alarmed = false
                 if why == nil { alarm.back() }
@@ -523,7 +522,7 @@ final class Focus: NSObject {
         if !alarm.problem.isEmpty { message = alarm.problem }
     }
 
-    @objc private func sleep() { if phase == .active || phase == .gone { pause() } else if phase == .calibrate { finish() } }
+    @objc private func sleep() { if phase == .active || phase == .gone { pause() } else if phase == .calibrate || phase == .pointer { finish() } }
 
     @objc func pause() {
         guard phase == .active || phase == .gone else { return }
@@ -553,6 +552,7 @@ final class Focus: NSObject {
     @objc func finish() {
         guard running || phase == .permission else { alarm.hide(); return }
         alarm.hide()
+        dots.close()
         eyes.stop()
         if phase == .active { meter.pause(at: offset) }
         if uid != "" { save(done: true) }
@@ -581,7 +581,7 @@ final class Focus: NSObject {
     private func writeState() {
         write(["fase": phase.rawValue, "concentrato": meter.state == .focused, "motivo": lastReason?.rawValue ?? "", "messaggio": message,
                "tempo_concentrato": meter.focused, "tempo_distratto": meter.away, "distrazioni": meter.count,
-               "registra": recording(), "comando": command, "aggiornato": Date().timeIntervalSince1970], "stato.json")
+               "registra": recording(), "calibrato": savedGaze() != nil, "comando": command, "aggiornato": Date().timeIntervalSince1970], "stato.json")
     }
 
     private func save(done: Bool) {
@@ -609,7 +609,7 @@ final class Focus: NSObject {
         let icon = phase == .paused || phase == .gone ? "pause.circle" : away ? "eye.slash" : "eye"
         item.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Concentrazione")
         let s = Int(meter.focused)
-        item.button?.title = phase == .calibrate ? " …" : s >= 3600 ? String(format: " %d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: " %d:%02d", s / 60, s % 60)
+        item.button?.title = phase == .calibrate || phase == .pointer ? " …" : s >= 3600 ? String(format: " %d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: " %d:%02d", s / 60, s % 60)
         let tag = phase == .paused ? 1 : 0
         if item.menu == nil || item.menu?.items.first?.tag != tag {
             let menu = NSMenu()
@@ -649,17 +649,46 @@ func focusSelfTest(_ photos: [String]) {
     var n = Meter(); t = 0
     for i in 0..<100 { t += 0.2; n.tick(0.2, at: t, i % 10 == 0 ? nil : .testa) }
     check(n.state == .away && n.count == 1, "un fotogramma sbagliato non azzera la distrazione")
-    let j = Judge([Look(yaw: 5, pitch: 4, gaze: 0.5, open: 0.3)])
-    check(j.reason(Look(yaw: 8, pitch: 6, gaze: 0.55, open: 0.28)) == nil, "guarda lo schermo")
-    check(j.reason(nil) == .assente && j.reason(Look(yaw: 45, pitch: 4)) == .testa && j.reason(Look(yaw: 5, pitch: 30)) == .giu
-          && j.reason(Look(yaw: 5, pitch: 4, gaze: 0.8)) == .occhi && j.reason(Look(yaw: 5, pitch: 4, gaze: 0.5, open: 0.08)) == .chiusi, "distrazioni riconosciute")
-    var paper = j
-    paper.paper = true
-    check(paper.reason(Look(yaw: 5, pitch: 40, gaze: 0.8, open: 0.05)) == nil && paper.reason(Look(yaw: 50, pitch: 4)) == .testa && paper.reason(nil) == .assente, "studio su carta")
-    for path in photos {
-        guard let image = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { print("FOTO \(path) illeggibile"); continue }
-        let l = readLook(VNImageRequestHandler(cgImage: image, orientation: .up), size: CGSize(width: image.width, height: image.height))
-        print("FOTO \((path as NSString).lastPathComponent) " + (l.map { String(format: "yaw %.0f pitch %.0f gaze %.2f open %.2f", $0.yaw, $0.pitch, $0.gaze, $0.open) } ?? "nessun viso"))
+    // Un viso simulato: occhi e testa si compensano, come quando guardi un punto e giri la testa.
+    func face(_ x: Double, _ y: Double, _ turn: Double, _ nod: Double) -> Look {
+        var l = Look()
+        l.head = SIMD2(turn, nod)
+        l.eye = SIMD2((x - 0.1 + 2.0 * turn) / -9 , (y + 0.2 - 3.5 * nod) / 30)
+        l.open = 0.36
+        return l
+    }
+    var samples: [Gaze.Sample] = []
+    for (x, y) in [(0.0, 0.0), (-0.9, -0.88), (0, -0.88), (0.9, -0.88), (0.9, 0.88), (0, 0.88), (-0.9, 0.88)] {
+        for i in 0..<12 { let n = Double(i % 5 - 2) * 0.004; samples.append(.init(look: face(x, y, 0.02 + n, 0.2 - n), target: SIMD2(x, y))) }
+    }
+    for i in 0..<60 { let a = sin(Double(i) / 6) * 0.3; samples.append(.init(look: face(0, 0, a, 0.2), target: SIMD2(0, 0))); samples.append(.init(look: face(0, 0, 0, 0.2 + a / 2), target: SIMD2(0, 0))) }
+    samples.append(.init(look: Look(eye: SIMD2(0.3, 0.3), open: 0.05), target: SIMD2(0, 0)))      // un battito di ciglia
+    guard let g = Gaze.fit(samples, screen: [290, 180]) else { print("NO  calibrazione"); exit(1) }
+    check(g.error < 0.12, String(format: "calibrazione, errore %.2f", g.error))
+    func judge(_ l: Look?, paper: Bool = false) -> Reason? {
+        var j = Judge()
+        j.gaze = g
+        j.paper = paper
+        var r: Reason?
+        for _ in 0..<5 { r = j.reason(l) }
+        return r
+    }
+    check(judge(face(0.3, 0.2, 0.3, 0.2)) == nil && judge(face(-0.5, 0, -0.3, 0.3)) == nil, "testa girata ma occhi sullo schermo: concentrato")
+    check(judge(face(2.5, 0, 0.02, 0.2)) == .occhi && judge(face(-2.5, 0, 0.02, 0.2)) == .occhi, "testa ferma ma occhi di lato: non concentrato")
+    check(judge(face(0, 3, 0, 0.2)) == .giu && judge(nil) == .assente, "occhi in basso, nessuno davanti")
+    var shut = face(0, 0, 0, 0.2)
+    shut.open = 0.08
+    check(judge(shut) == .chiusi, "occhi chiusi")
+    check(judge(face(0, 3, 0, 0.2), paper: true) == nil && judge(face(3.5, 0, 0, 0.2), paper: true) == .occhi, "studio su carta")
+    if !photos.isEmpty {
+        do {
+            let model = try IrisModel()
+            for path in photos {
+                let t0 = Date(), l = photoLook(path, model)
+                print("FOTO \((path as NSString).lastPathComponent) " + (l.map { String(format: "occhi %.3f %.3f testa %.3f %.3f palpebre %.3f viso %.4f (%.0f ms)", $0.eye.x, $0.eye.y, $0.head.x, $0.head.y,
+                                                                                       $0.open, $0.size, Date().timeIntervalSince(t0) * 1000) } ?? "nessun viso"))
+            }
+        } catch { print("NO  modello: \(error)"); bad += 1 }
     }
     print(bad == 0 ? "CONCENTRAZIONE OK" : "CONCENTRAZIONE: \(bad) prove non riuscite")
     exit(bad == 0 ? 0 : 1)

@@ -99,7 +99,7 @@ def for_app(o: dict) -> dict:
 
 # ------------------------------------------------------------------ comandi e stato
 def send(action: str, exam_id: int | None = None) -> str:
-    """avvia, calibra, mirino, pausa, riprendi, fine, prova, ferma_prova, opzioni (solo per aggiornarle a sessione aperta)"""
+    """avvia, calibra, calibra_lunga, mirino, pausa, riprendi, fine, prova, ferma_prova, opzioni (solo per aggiornarle a sessione aperta)"""
     cid = f"{time.time_ns()}-{random.randrange(10**6)}"
     folder().mkdir(parents=True, exist_ok=True)
     tmp = folder() / "comando.tmp"

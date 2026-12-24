@@ -271,8 +271,8 @@ final class Focus: NSObject {
     private var meter = Meter()
     private var options: [String: Any] = [:]
     private var exam: Any = NSNull()
-    private enum Goal { case session, calibrate, pointer }
-    private struct Step { let x: Double, y: Double, seconds: Double, text: String, small: String }
+    private enum Goal { case session, calibrate, precise, pointer }
+    private struct Step { var x: Double, y: Double, seconds: Double, text: String, small: String, rest = false }
     private var goal = Goal.session
     private let dots = Dots()
     private var screen = NSScreen.screens[0]
@@ -323,6 +323,7 @@ final class Focus: NSObject {
             switch c["azione"] as? String {
             case "avvia": exam = c["esame"] ?? NSNull(); begin(.session)
             case "calibra": begin(.calibrate)
+            case "calibra_lunga": begin(.precise)
             case "mirino": begin(.pointer)
             case "pausa": pause()
             case "riprendi": resume()
@@ -339,7 +340,7 @@ final class Focus: NSObject {
             alarm.hide()
         }
         if phase == .pointer, now - phaseSince > 30 { finish() }
-        if phase == .calibrate, samples.isEmpty, now - phaseSince > 25 { fail("Non vedo il tuo viso. Controlla la luce e che la webcam ti inquadri, poi riprova.") }
+        if phase == .calibrate, stepSince == 0, now - phaseSince > 25 { fail("Non vedo il tuo viso. Controlla la luce e che la webcam ti inquadri, poi riprova.") }
         beat += 1
         if beat % 2 == 0, phase != .idle, phase != .failed { writeState(); updateStatus() }
         if phase == .active, beat % 10 == 0 { judge.areas = screenAreas(screen) }
@@ -392,7 +393,7 @@ final class Focus: NSObject {
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Sessione di concentrazione")
         let size = screenSize(screen)
         quick = false
-        if goal != .calibrate, let old = savedGaze(), abs(old.screen[0] - size[0]) < 5, abs(old.screen[1] - size[1]) < 5 {
+        if goal != .calibrate, goal != .precise, let old = savedGaze(), abs(old.screen[0] - size[0]) < 5, abs(old.screen[1] - size[1]) < 5 {
             judge.gaze = old
             quick = true
         }
@@ -404,12 +405,33 @@ final class Focus: NSObject {
             + [Step(x: 0, y: 0, seconds: 5, text: "Continua a guardare il puntino e gira piano la testa a destra e a sinistra", small: cancel),
                Step(x: 0, y: 0, seconds: 5, text: "Sempre con gli occhi sul puntino, muovi piano la testa su e giù", small: cancel),
                Step(x: 0, y: 0, seconds: 7, text: "Sempre con gli occhi sul puntino, allontanati piano dallo schermo e poi avvicinati", small: cancel)]
+        if goal == .precise { steps = Focus.longSteps() }
         step = 0
         stepSince = 0
         dots.open(on: screen, clear: false) { [weak self] in self?.finish() }
         showStep()
         buildStatus()
         writeState()
+    }
+
+    /// Calibrazione lunga: gli stessi puntini da cinque posti diversi, con la testa ferma e in movimento. Circa 2 minuti.
+    private static func longSteps() -> [Step] {
+        let places = ["Siediti come quando studi", "Allontanati di una spanna dallo schermo", "Ora avvicinati, più del solito",
+                      "Torna alla distanza normale e spostati un po' a sinistra", "Ora spostati un po' a destra"]
+        let wide: [(Double, Double)] = [(0, 0), (-0.9, -0.88), (0, -0.88), (0.9, -0.88), (0.9, 0), (0.9, 0.88), (0, 0.88), (-0.9, 0.88), (-0.9, 0)]
+        let few: [(Double, Double)] = [(0, 0), (-0.8, -0.8), (0.8, -0.8), (0.8, 0.8), (-0.8, 0.8)]
+        var out: [Step] = []
+        for (n, place) in places.enumerated() {
+            let small = "Parte \(n + 1) di \(places.count) · Esc per annullare"
+            out.append(Step(x: 0, y: 0, seconds: 5, text: place, small: small, rest: true))
+            for (x, y) in n < 3 ? wide : few { out.append(Step(x: x, y: y, seconds: 1.8, text: "Segui il puntino solo con gli occhi", small: small)) }
+            if n < 3 {
+                out.append(Step(x: 0, y: 0, seconds: 6, text: "Occhi sul puntino: gira piano la testa a destra e a sinistra", small: small))
+                out.append(Step(x: 0, y: 0, seconds: 6, text: "Occhi sul puntino: muovi piano la testa su e giù", small: small))
+            }
+        }
+        out.append(Step(x: 0, y: 0, seconds: 8, text: "Occhi sul puntino: allontanati piano dallo schermo e poi avvicinati", small: "Ultimo passo · Esc per annullare"))
+        return out
     }
 
     private func showStep() {
@@ -427,7 +449,7 @@ final class Focus: NSObject {
             stepSince = now
         }
         let s = steps[step]
-        if let l = look, now - stepSince > (step == 0 && !quick ? 1.2 : 0.8) { samples.append(.init(look: l, target: SIMD2(s.x, s.y))) }
+        if let l = look, !s.rest, now - stepSince > (step == 0 && !quick ? 1.2 : 0.8) { samples.append(.init(look: l, target: SIMD2(s.x, s.y))) }
         guard now - stepSince >= s.seconds else { return }
         step += 1
         stepSince = now
@@ -448,11 +470,12 @@ final class Focus: NSObject {
         tune()
         watchClicks()
         switch goal {
-        case .calibrate, .pointer:                  // dopo la calibrazione si vede subito se funziona
+        case .calibrate, .precise, .pointer:        // dopo la calibrazione si vede subito se funziona
             phase = .pointer
             phaseSince = now
             dots.open(on: screen, clear: true) { [weak self] in self?.finish() }
             dots.view.text = "Il puntino segue i tuoi occhi: si ferma da solo dopo 30 secondi"
+            if !quick { dots.view.text = "Calibrazione fatta. " + dots.view.text }
         case .session: startSession(now)
         }
         writeState()
@@ -600,7 +623,7 @@ final class Focus: NSObject {
     private func writeState() {
         write(["fase": phase.rawValue, "concentrato": meter.state == .focused, "motivo": lastReason?.rawValue ?? "", "messaggio": message,
                "tempo_concentrato": meter.focused, "tempo_distratto": meter.away, "distrazioni": meter.count,
-               "registra": recording(), "calibrato": savedGaze() != nil, "comando": command, "aggiornato": Date().timeIntervalSince1970], "stato.json")
+               "registra": recording(), "calibrato": savedGaze() != nil, "errore_mm": (savedGaze().map { $0.error * $0.screen[0] / 2 } ?? 0), "comando": command, "aggiornato": Date().timeIntervalSince1970], "stato.json")
     }
 
     private func save(done: Bool) {

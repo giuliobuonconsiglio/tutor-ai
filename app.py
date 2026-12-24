@@ -2592,15 +2592,16 @@ def focus_live(eid: int):
             a, b = st.columns([3, 1.2], vertical_alignment="center")
             ready = s.get("calibrato")
             a.markdown("### Pronto a studiare?\n" + ("Si comincia con un puntino da guardare per un paio di secondi." if ready else
-                       "La prima volta segui con gli occhi dei puntini per circa 35 secondi: l'app impara il tuo sguardo.")
+                       "La prima volta segui con gli occhi dei puntini per circa 35 secondi. Per una mira migliore fai prima la calibrazione precisa.")
                        + " Poi puoi anche passare a un'altra app, la misura continua.")
             b.button("Inizia", type="primary", icon=":material/play_arrow:", width="stretch", on_click=focus_send, args=("avvia", eid))
-            a, b, _ = st.columns([1.3, 1, 1])
+            a, b, c = st.columns(3)
             a.button("Vedi dove guardo", icon=":material/my_location:", width="stretch", on_click=focus_send, args=("mirino",),
                      help="Un puntino segue i tuoi occhi sullo schermo per 30 secondi: serve a controllare che funzioni.")
-            if ready:
-                b.button("Rifai la calibrazione", icon=":material/center_focus_strong:", width="stretch", on_click=focus_send, args=("calibra",),
-                         help="Se il puntino non segue bene i tuoi occhi, o se cambi occhiali o luce. Se ti sposti sulla sedia non serve.")
+            b.button("Calibrazione precisa", icon=":material/center_focus_strong:", width="stretch", on_click=focus_send, args=("calibra_lunga",),
+                     help="Circa 2 minuti: gli stessi puntini da più distanze e posizioni. È quella che segue meglio i tuoi occhi quando ti sposti. "
+                          "Si fa una volta sola, da rifare se cambi occhiali o luce.")
+            c.button("Calibrazione breve", icon=":material/timer:", width="stretch", on_click=focus_send, args=("calibra",), help="Circa 35 secondi.")
         elif phase == "permesso":
             st.markdown("### Il Mac ti chiede il permesso\nPremi **Consenti** nella finestra che è comparsa, così l'app può usare la webcam.")
             st.button("Annulla", on_click=focus_send, args=("fine",))

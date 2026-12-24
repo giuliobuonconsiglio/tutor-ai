@@ -127,32 +127,37 @@ final class IrisModel {
 // MARK: dal viso allo schermo
 
 /// Le coordinate sono in mezzi schermi: (0, 0) è il centro, (1, 1) l'angolo in basso a destra di quello su cui hai calibrato.
+///
+/// Occhi e testa si misurano rispetto alla linea fra viso e webcam. Perciò guardare la webcam dà sempre lo stesso valore, ovunque tu sia
+/// seduto, e tutto il resto cresce in proporzione alla distanza:  punto = webcam + distanza × (occhi + testa + costante).
+/// La distanza si ricava da quanto è grande il viso. Così la calibrazione vale anche se ti sposti.
 struct Gaze: Codable {
-    var x = [0.0, 0.0, 0.0], y = [0.0, 0.0, 0.0]        // pesi: occhio, testa, costante
+    var x = [0.0, 0.0, 0.0, 0.0, 0.0], y = [0.0, 0.0, 0.0, 0.0, 0.0]        // pesi: occhio, testa, costante, webcam, posto
     var size = 0.15, open = 0.3, spread = 0.0
     var screen = [290.0, 180.0]                         // millimetri
     var error = 0.0                                     // errore tipico nella calibrazione, in mezzi schermi
 
-    static let faceWidth = 90.0                         // mm fra gli angoli esterni degli occhi, in media
     static let distance = 550.0                         // mm: solo il punto di partenza, poi si impara
 
     struct Sample { var look: Look, target: SIMD2<Double> }
 
-    private func parts(_ l: Look) -> (SIMD2<Double>, SIMD2<Double>, SIMD2<Double>) {
+    private func far(_ l: Look) -> Double { min(max(size / max(l.size, 0.01), 0.5), 2) }
+
+    private func parts(_ l: Look) -> (x: [Double], y: [Double]) {
         var eye = l.eye
         if abs(l.spread) == 1 { eye.x += l.spread * spread }        // si vede un occhio solo
-        let far = min(max(size / max(l.size, 0.01), 0.6), 1.7)      // più lontano: lo stesso angolo copre più schermo
-        let move = SIMD2(-l.place.x, l.place.y) * Gaze.faceWidth / (SIMD2(screen[0], screen[1]) / 2)
-        return (eye * far, l.head * far, move)
+        let f = far(l)
+        return ([eye.x * f, l.head.x * f, f, 1, l.place.x], [eye.y * f, l.head.y * f, f, 1, l.place.y])
     }
 
     func point(_ l: Look) -> SIMD2<Double> {
-        let (e, h, m) = parts(l)
-        return SIMD2(x[0] * e.x + x[1] * h.x + x[2] + m.x, y[0] * e.y + y[1] * h.y + y[2] + m.y)
+        let p = parts(l)
+        return SIMD2(zip(p.x, x).map(*).reduce(0, +), zip(p.y, y).map(*).reduce(0, +))
     }
 
     /// Minimi quadrati, tenuti vicini ai valori geometrici: bastano pochi puntini.
-    static func fit(_ all: [Sample], screen: [Double]) -> Gaze? {
+    /// builtIn: la webcam è quella sopra questo schermo, quindi si sa dov'è.
+    static func fit(_ all: [Sample], screen: [Double], builtIn: Bool = true) -> Gaze? {
         var g = Gaze()
         g.screen = screen
         func median(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.sorted()[v.count / 2] }
@@ -161,34 +166,43 @@ struct Gaze: Codable {
         guard s.count >= 25 else { return nil }
         g.size = median(s.map(\.look.size))
         g.spread = median(s.filter { abs($0.look.spread) < 1 }.map(\.look.spread))
-        let w = distance / (screen[0] / 2), h = distance / (screen[1] / 2)
-        let used = s.map { ($0, g.parts($0.look)) }
-        g.x = solve(used.map { [$0.1.0.x, $0.1.1.x, 1] }, used.map { $0.0.target.x - $0.1.2.x }, [-2.7 * w, -0.65 * w, 0])
-        g.y = solve(used.map { [$0.1.0.y, $0.1.1.y, 1] }, used.map { $0.0.target.y - $0.1.2.y }, [5 * h, 0.65 * h, 0])
+        let w = distance / (screen[0] / 2), h = distance / (screen[1] / 2), sure = builtIn ? 10.0 : 0.1
+        let used = s.map { ($0.target, g.parts($0.look)) }
+        func hold(_ a: Double, _ b: Double) -> [Double] { [0.04 / pow(a / 2, 2), 0.04 / pow(b / 2, 2), 1e-6, sure, 30] }
+        g.x = solve(used.map(\.1.x), used.map(\.0.x), [-2.7 * w, -0.65 * w, 0, 0, 0], hold(2.7 * w, 0.65 * w))
+        g.y = solve(used.map(\.1.y), used.map(\.0.y), [5 * h, 0.65 * h, 0, -1 - 8 / (screen[1] / 2), 0], hold(5 * h, 0.65 * h))
         g.error = median(s.map { let d = g.point($0.look) - $0.target; return max(abs(d.x), abs(d.y)) })
         return g
     }
 
-    private static func solve(_ a: [[Double]], _ t: [Double], _ first: [Double]) -> [Double] {
-        let hold = [0.04 / pow(first[0] * 0.5, 2), 0.04 / pow(first[1] * 0.5, 2), 1e-6]
+    private static func solve(_ a: [[Double]], _ t: [Double], _ first: [Double], _ hold: [Double]) -> [Double] {
+        let n = first.count
         var keep = [Bool](repeating: true, count: t.count), w = first
         for _ in 0..<3 {
-            var m = [[Double]](repeating: [0, 0, 0, 0], count: 3)
-            for i in 0..<3 { m[i][i] = hold[i]; m[i][3] = hold[i] * first[i] }
-            for (n, r) in a.enumerated() where keep[n] {
-                for i in 0..<3 { for j in 0..<3 { m[i][j] += r[i] * r[j] }; m[i][3] += r[i] * t[n] }
+            var m = [[Double]](repeating: [Double](repeating: 0, count: n + 1), count: n)
+            for i in 0..<n { m[i][i] = hold[i]; m[i][n] = hold[i] * first[i] }
+            for (k, r) in a.enumerated() where keep[k] {
+                for i in 0..<n { for j in 0..<n { m[i][j] += r[i] * r[j] }; m[i][n] += r[i] * t[k] }
             }
-            for i in 0..<3 {
-                let p = (i..<3).max { abs(m[$0][i]) < abs(m[$1][i]) }!
+            for i in 0..<n {
+                let p = (i..<n).max { abs(m[$0][i]) < abs(m[$1][i]) }!
                 m.swapAt(i, p)
-                for j in 0..<3 where j != i { let f = m[j][i] / m[i][i]; for k in i..<4 { m[j][k] -= f * m[i][k] } }
+                for j in 0..<n where j != i { let f = m[j][i] / m[i][i]; for k in i...n { m[j][k] -= f * m[i][k] } }
             }
-            w = (0..<3).map { m[$0][3] / m[$0][$0] }
+            w = (0..<n).map { m[$0][n] / m[$0][$0] }
             let miss = zip(a, t).map { abs(zip($0, w).map(*).reduce(0, +) - $1) }
-            let limit = max(0.15, 2.5 * miss.sorted()[miss.count / 2])
+            let limit = max(0.25, 2.5 * miss.sorted()[miss.count / 2])
             keep = miss.map { $0 <= limit }
         }
         return w
+    }
+
+    /// Quando clicchi stai guardando il puntatore: ogni clic corregge un po' la mira, così non si sposta col passare del tempo.
+    mutating func clicked(_ target: SIMD2<Double>, seen p: SIMD2<Double>, _ l: Look) {
+        let d = target - p
+        guard abs(d.x) < 0.9, abs(d.y) < 0.9 else { return }            // troppo lontano: forse guardavi altrove
+        x[2] += 0.15 * d.x / far(l)
+        y[2] += 0.15 * d.y / far(l)
     }
 
     /// All'inizio di ogni sessione basta un puntino al centro: corregge come ti sei seduto oggi.
@@ -196,9 +210,9 @@ struct Gaze: Codable {
         guard !looks.isEmpty else { return }
         func median(_ v: [Double]) -> Double { v.sorted()[v.count / 2] }
         open = median(looks.map(\.open))
-        let p = looks.filter { $0.open > open * 0.6 }.map { point($0) }
-        x[2] -= median(p.map(\.x))
-        y[2] -= median(p.map(\.y))
+        let good = looks.filter { $0.open > open * 0.6 }
+        x[2] -= median(good.map { point($0).x / far($0) })
+        y[2] -= median(good.map { point($0).y / far($0) })
     }
 }
 
@@ -211,8 +225,12 @@ func screenAreas(_ main: NSScreen) -> [NSRect] {
     }
 }
 
+func screenID(_ screen: NSScreen) -> CGDirectDisplayID {
+    screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
+}
+
 func screenSize(_ screen: NSScreen) -> [Double] {
-    let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
+    let id = screenID(screen)
     let s = CGDisplayScreenSize(id)
     return s.width > 50 ? [Double(s.width), Double(s.height)] : [290, 180]
 }

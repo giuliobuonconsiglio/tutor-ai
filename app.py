@@ -2592,7 +2592,7 @@ def focus_live(eid: int):
             a, b = st.columns([3, 1.2], vertical_alignment="center")
             ready = s.get("calibrato")
             a.markdown("### Pronto a studiare?\n" + ("Si comincia con un puntino da guardare per un paio di secondi." if ready else
-                       "La prima volta segui con gli occhi dei puntini per circa 25 secondi: l'app impara il tuo sguardo.")
+                       "La prima volta segui con gli occhi dei puntini per circa 35 secondi: l'app impara il tuo sguardo.")
                        + " Poi puoi anche passare a un'altra app, la misura continua.")
             b.button("Inizia", type="primary", icon=":material/play_arrow:", width="stretch", on_click=focus_send, args=("avvia", eid))
             a, b, _ = st.columns([1.3, 1, 1])
@@ -2600,7 +2600,7 @@ def focus_live(eid: int):
                      help="Un puntino segue i tuoi occhi sullo schermo per 30 secondi: serve a controllare che funzioni.")
             if ready:
                 b.button("Rifai la calibrazione", icon=":material/center_focus_strong:", width="stretch", on_click=focus_send, args=("calibra",),
-                         help="Se il puntino non segue bene i tuoi occhi, o se cambi postazione, occhiali o luce.")
+                         help="Se il puntino non segue bene i tuoi occhi, o se cambi occhiali o luce. Se ti sposti sulla sedia non serve.")
         elif phase == "permesso":
             st.markdown("### Il Mac ti chiede il permesso\nPremi **Consenti** nella finestra che è comparsa, così l'app può usare la webcam.")
             st.button("Annulla", on_click=focus_send, args=("fine",))
@@ -2693,7 +2693,7 @@ def focus_options():
                              on_change=focus_changed, args=("sensibilita", "fo_sens"),
                              help="Se ti richiama mentre studi abbassala; se non si accorge che ti distrai alzala.")
     st.caption("Le immagini della webcam vengono analizzate sul Mac e buttate subito: non sono salvate né inviate. Conta dove guardano gli occhi, non dove è girata la testa. "
-               "Un'occhiata sotto i 2 secondi non conta. "
+               "I tuoi clic, di cui l'app legge solo la posizione, tengono precisa la mira. Un'occhiata sotto i 2 secondi non conta. "
                "Mentre registri una ripetizione guardare altrove non è una distrazione. Se ti allontani per più di 5 minuti la sessione va in pausa da sola.")
 
 

@@ -279,6 +279,8 @@ final class Focus: NSObject {
     private var steps: [Step] = [], step = 0, stepSince = 0.0
     private var quick = false                       // solo il puntino al centro
     private var samples: [Gaze.Sample] = []
+    private var lastLook: Look?
+    private var clicks: [Any] = []
     private var uid = ""
     private var began = Date()
     private var startUp = 0.0, last = 0.0, lastFace = 0.0, phaseSince = 0.0, savedAt = 0.0, faceFor = 0.0
@@ -400,7 +402,8 @@ final class Focus: NSObject {
             [Step(x: 0, y: 0, seconds: 2.6, text: "Guarda il puntino e tieni ferma la testa", small: cancel)]
             + [(-0.9, -0.88), (0, -0.88), (0.9, -0.88), (0.9, 0.88), (0, 0.88), (-0.9, 0.88)].map { Step(x: $0.0, y: $0.1, seconds: 1.9, text: follow, small: cancel) }
             + [Step(x: 0, y: 0, seconds: 5, text: "Continua a guardare il puntino e gira piano la testa a destra e a sinistra", small: cancel),
-               Step(x: 0, y: 0, seconds: 5, text: "Sempre con gli occhi sul puntino, muovi piano la testa su e giù", small: cancel)]
+               Step(x: 0, y: 0, seconds: 5, text: "Sempre con gli occhi sul puntino, muovi piano la testa su e giù", small: cancel),
+               Step(x: 0, y: 0, seconds: 7, text: "Sempre con gli occhi sul puntino, allontanati piano dallo schermo e poi avvicinati", small: cancel)]
         step = 0
         stepSince = 0
         dots.open(on: screen, clear: false) { [weak self] in self?.finish() }
@@ -434,7 +437,7 @@ final class Focus: NSObject {
             guard samples.count >= 6 else { fail("Non vedo bene i tuoi occhi. Controlla la luce e che la webcam ti inquadri, poi riprova."); return }
             judge.gaze.recenter(samples.map(\.look))
         } else {
-            guard let g = Gaze.fit(samples, screen: screenSize(screen)), g.error < 0.5 else {
+            guard let g = Gaze.fit(samples, screen: screenSize(screen), builtIn: CGDisplayIsBuiltin(screenID(screen)) != 0), g.error < 0.5 else {
                 fail("La calibrazione non è riuscita: serve più luce sul viso, oppure gli occhi si sono staccati dal puntino. Riprova.")
                 return
             }
@@ -443,6 +446,7 @@ final class Focus: NSObject {
         }
         judge.areas = screenAreas(screen)
         tune()
+        watchClicks()
         switch goal {
         case .calibrate, .pointer:                  // dopo la calibrazione si vede subito se funziona
             phase = .pointer
@@ -456,7 +460,7 @@ final class Focus: NSObject {
 
     private func savedGaze() -> Gaze? {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent("calibrazione.json")) else { return nil }
-        guard let g = try? JSONDecoder().decode(Gaze.self, from: data), g.x.count == 3, g.y.count == 3, g.screen.count == 2 else { return nil }
+        guard let g = try? JSONDecoder().decode(Gaze.self, from: data), g.x.count == 5, g.y.count == 5, g.screen.count == 2 else { return nil }
         return g
     }
 
@@ -474,7 +478,20 @@ final class Focus: NSObject {
         phase = .active
     }
 
+    /// Un clic, qui o in un'altra app (dei clic si legge solo la posizione): corregge la mira.
+    private func watchClicks() {
+        guard clicks.isEmpty else { return }
+        let act: () -> Void = { [weak self] in
+            guard let self = self, self.phase == .active || self.phase == .pointer, let l = self.lastLook, let p = self.judge.point, !self.recording() else { return }
+            let m = NSEvent.mouseLocation, f = self.screen.frame
+            self.judge.gaze.clicked(SIMD2((m.x - f.midX) / (f.width / 2), (f.midY - m.y) / (f.height / 2)), seen: p, l)
+        }
+        if let a = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown, handler: { _ in act() }) { clicks.append(a) }
+        if let b = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { act(); return $0 }) { clicks.append(b) }
+    }
+
     private func see(_ look: Look?) {
+        lastLook = look
         let now = up, dt = last == 0 || now - last > 2 ? 0 : now - last
         last = now
         if message.hasPrefix("Non arrivano") { message = "" }
@@ -564,6 +581,8 @@ final class Focus: NSObject {
     }
 
     private func stopExtras() {
+        clicks.forEach { NSEvent.removeMonitor($0) }
+        clicks = []
         if let a = activity { ProcessInfo.processInfo.endActivity(a) }
         activity = nil
         if let s = status { NSStatusBar.system.removeStatusItem(s) }
@@ -649,22 +668,49 @@ func focusSelfTest(_ photos: [String]) {
     var n = Meter(); t = 0
     for i in 0..<100 { t += 0.2; n.tick(0.2, at: t, i % 10 == 0 ? nil : .testa) }
     check(n.state == .away && n.count == 1, "un fotogramma sbagliato non azzera la distrazione")
-    // Un viso simulato: occhi e testa si compensano, come quando guardi un punto e giri la testa.
-    func face(_ x: Double, _ y: Double, _ turn: Double, _ nod: Double) -> Look {
+    // Un viso simulato con la geometria vera: posto in mm rispetto al centro dello schermo (destra, basso, distanza), testa girata a piacere.
+    let half = SIMD2(145.0, 90.0), camera = SIMD2(0.0, -98.0)
+    var turnNow = 0
+    func face(_ x: Double, _ y: Double, _ turn: Double = 0.02, _ nod: Double = 0.1, at: SIMD3<Double> = SIMD3(10, -40, 550)) -> Look {
+        let me = SIMD2(at.x, at.y), t = (SIMD2(x, y) * half - me) / at.z, c = (camera - me) / at.z
+        let g = SIMD2(atan(c.x) - atan(t.x), atan(t.y) - atan(c.y))         // rispetto alla webcam, come nell'immagine
+        turnNow += 1
+        let shake = Double(turnNow % 5 - 2) * 0.002                         // la misura non è mai ferma
         var l = Look()
         l.head = SIMD2(turn, nod)
-        l.eye = SIMD2((x - 0.1 + 2.0 * turn) / -9 , (y + 0.2 - 3.5 * nod) / 30)
+        l.eye = SIMD2((g.x - 0.7 * turn) / 2.4 + 0.02 + shake, (g.y - 0.6 * nod) / 4.5 - 0.05 - shake)
+        l.size = 0.15 * 550 / (at.z * at.z + ((camera - me) * (camera - me)).sum()).squareRoot()
+        l.place = SIMD2(-at.x, at.y) / 95
         l.open = 0.36
         return l
     }
     var samples: [Gaze.Sample] = []
+    let zero = SIMD2(0.0, 0.0)
     for (x, y) in [(0.0, 0.0), (-0.9, -0.88), (0, -0.88), (0.9, -0.88), (0.9, 0.88), (0, 0.88), (-0.9, 0.88)] {
-        for i in 0..<12 { let n = Double(i % 5 - 2) * 0.004; samples.append(.init(look: face(x, y, 0.02 + n, 0.2 - n), target: SIMD2(x, y))) }
+        for _ in 0..<15 { samples.append(.init(look: face(x, y), target: SIMD2(x, y))) }
     }
-    for i in 0..<60 { let a = sin(Double(i) / 6) * 0.3; samples.append(.init(look: face(0, 0, a, 0.2), target: SIMD2(0, 0))); samples.append(.init(look: face(0, 0, 0, 0.2 + a / 2), target: SIMD2(0, 0))) }
-    samples.append(.init(look: Look(eye: SIMD2(0.3, 0.3), open: 0.05), target: SIMD2(0, 0)))      // un battito di ciglia
+    for i in 0..<60 {
+        let a = sin(Double(i) / 8)
+        samples.append(.init(look: face(0, 0, a * 0.3), target: zero))
+        samples.append(.init(look: face(0, 0, 0, 0.1 + a * 0.15), target: zero))
+        samples.append(.init(look: face(0, 0, at: SIMD3(10, -40, 550 + a * 90)), target: zero))
+    }
+    samples.append(.init(look: Look(eye: SIMD2(0.3, 0.3), open: 0.05), target: zero))      // un battito di ciglia
     guard let g = Gaze.fit(samples, screen: [290, 180]) else { print("NO  calibrazione"); exit(1) }
     check(g.error < 0.12, String(format: "calibrazione, errore %.2f", g.error))
+    for (name, at) in [("5 cm indietro", SIMD3(10.0, -40.0, 600.0)), ("15 cm indietro", SIMD3(10, -40, 700)), ("10 cm avanti", SIMD3(10, -40, 450)),
+                       ("8 cm di lato", SIMD3(90, -40, 550)), ("6 cm più in basso", SIMD3(10, 20, 580))] {
+        var worst = 0.0
+        for (x, y) in [(0.0, 0.0), (-0.8, -0.7), (0.8, -0.7), (0.8, 0.7), (-0.8, 0.7)] {
+            let d = (g.point(face(x, y, at: at)) - SIMD2(x, y)) * half
+            worst = max(worst, abs(d.x), abs(d.y))
+        }
+        check(worst < 20, String(format: "calibrazione valida anche %@: al massimo %.0f mm", name, worst))
+    }
+    var moved = g
+    moved.x[2] += 0.4
+    for _ in 0..<25 { let l = face(0.3, 0.2); moved.clicked(SIMD2(0.3, 0.2), seen: moved.point(l), l) }
+    check(abs(moved.point(face(0, 0)).x) < 0.12, "i clic correggono la mira")
     func judge(_ l: Look?, paper: Bool = false) -> Reason? {
         var j = Judge()
         j.gaze = g
@@ -673,13 +719,13 @@ func focusSelfTest(_ photos: [String]) {
         for _ in 0..<5 { r = j.reason(l) }
         return r
     }
-    check(judge(face(0.3, 0.2, 0.3, 0.2)) == nil && judge(face(-0.5, 0, -0.3, 0.3)) == nil, "testa girata ma occhi sullo schermo: concentrato")
-    check(judge(face(2.5, 0, 0.02, 0.2)) == .occhi && judge(face(-2.5, 0, 0.02, 0.2)) == .occhi, "testa ferma ma occhi di lato: non concentrato")
-    check(judge(face(0, 3, 0, 0.2)) == .giu && judge(nil) == .assente, "occhi in basso, nessuno davanti")
-    var shut = face(0, 0, 0, 0.2)
+    check(judge(face(0.3, 0.2, 0.3)) == nil && judge(face(-0.5, 0, -0.3, 0.2)) == nil, "testa girata ma occhi sullo schermo: concentrato")
+    check(judge(face(2.5, 0)) == .occhi && judge(face(-2.5, 0)) == .occhi, "testa ferma ma occhi di lato: non concentrato")
+    check(judge(face(0, 3)) == .giu && judge(nil) == .assente, "occhi in basso, nessuno davanti")
+    var shut = face(0, 0)
     shut.open = 0.08
     check(judge(shut) == .chiusi, "occhi chiusi")
-    check(judge(face(0, 3, 0, 0.2), paper: true) == nil && judge(face(3.5, 0, 0, 0.2), paper: true) == .occhi, "studio su carta")
+    check(judge(face(0, 3), paper: true) == nil && judge(face(3.5, 0), paper: true) == .occhi, "studio su carta")
     if !photos.isEmpty {
         do {
             let model = try IrisModel()

@@ -7,6 +7,7 @@ Se è aperta una sessione di concentrazione, nelle pause si ferma anche quella (
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -249,7 +250,7 @@ def _ring(sound: str, title: str, text: str):
 def _keep_awake():
     """Chi legge a lungo non tocca il computer, che andrebbe in stop. Lo schermo può spegnersi lo stesso."""
     if sys.platform == "darwin":
-        return _run("caffeinate", "-i")
+        return _run("caffeinate", "-i", "-w", str(os.getpid()))        # -w: si spegne anche se il programma viene chiuso durante il conto
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # vale per questo filo e finisce con lui

@@ -1920,3 +1920,13 @@ def test_skipped_parts_in_mistakes_and_sheets(tmp_path, monkeypatch):
     assert not sheets.stored(con, e)[ca]["vecchia"]
     reader.save_marks(con, x, [])
     assert sheets.stored(con, e)[ca]["vecchia"]
+
+
+def test_pomodoro_never_leaves_the_mac_awake(monkeypatch):
+    import os
+    from tutor import pomodoro as p
+    ran = []
+    monkeypatch.setattr(p, "_run", lambda *cmd: ran.append(cmd))
+    monkeypatch.setattr(p.sys, "platform", "darwin")
+    p._keep_awake()
+    assert ran == [("caffeinate", "-i", "-w", str(os.getpid()))]

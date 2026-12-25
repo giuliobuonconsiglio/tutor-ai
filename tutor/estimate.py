@@ -20,7 +20,7 @@ OUTPUT_TOKENS = 3000         # giudizio JSON + ragionamento del modello
 SPOKEN_RATIO = 0.8           # la ripetizione orale è di solito un po' più corta del testo
 MARGIN = 1.2
 CHECK_SYSTEM_TOKENS = 700    # istruzioni di un checkpoint
-CHECK_OUTPUT = 700           # punti mancati + un po' di ragionamento
+CHECK_OUTPUT = 600           # punti mancati, con passaggio e domanda (senza ragionamento)
 CHECK_POINTS = 60            # un punto mancato nel ripasso di fine argomento: domanda, passaggio e risposta
 
 

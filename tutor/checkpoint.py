@@ -161,7 +161,7 @@ def check(con, ch: dict, a: int, b: int, heard: str, cli=None) -> dict:
         return {"punti": [p for p in points if p["punto"]], "commento": str(d.get("commento") or "").strip()}
     return deepseek.json_call(SYSTEM.format(n=MAX_POINTS, notes=notes),
                               f"Argomento: {ch['title']}\n\n<<<SEZIONE\n{text}\nSEZIONE>>>\n\n<<<RIPETIZIONE\n{heard}\nRIPETIZIONE>>>\n\nRispondi in json.",
-                              valid, cli=cli, max_tokens=6000, effort="low", purpose="checkpoint", detail=ch["title"])
+                              valid, cli=cli, max_tokens=3000, thinking=False, purpose="checkpoint", detail=ch["title"])
 
 
 def recheck(ch: dict, points: list[dict], heard: str, cli=None) -> list[dict]:
@@ -173,7 +173,7 @@ def recheck(ch: dict, points: list[dict], heard: str, cli=None) -> list[dict]:
         return {"punti": [{"sa": got[n]["sa"] is True, "nota": str(got[n].get("nota") or "").strip()} for n in range(1, len(points) + 1)]}
     listed = "\n".join(f"{n}. {cue(ch, p)} → {passage(ch, p) or p['punto']}" for n, p in enumerate(points, 1))
     return deepseek.json_call(FINAL, f"Argomento: {ch['title']}\n\nPunti e risposta giusta:\n{listed}\n\n<<<RISPOSTA\n{heard}\nRISPOSTA>>>\n\nRispondi in json.",
-                              valid, cli=cli, max_tokens=6000, effort="low", purpose="checkpoint", detail=ch["title"] + " · punti mancati")["punti"]
+                              valid, cli=cli, max_tokens=3000, thinking=False, purpose="checkpoint", detail=ch["title"] + " · punti mancati")["punti"]
 
 
 # ------------------------------------------------------------------ punti mancati

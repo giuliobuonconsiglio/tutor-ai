@@ -2837,7 +2837,8 @@ def focus_options():
             focus_files(kind, o)
         if kinds:
             a, b = st.columns(2)
-            a.slider("Avvisami dopo", 1, 60, int(o["attesa"]), format="%d s", key="fo_attesa", on_change=focus_changed, args=("attesa", "fo_attesa"))
+            waits = sorted({0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 45, 60, float(o["attesa"])})
+            a.select_slider("Avvisami dopo", waits, float(o["attesa"]), format_func=lambda x: f"{x:g} s".replace(".", ","), key="fo_attesa", on_change=focus_changed, args=("attesa", "fo_attesa"))
             if kinds != ["meme"]:
                 b.slider("Volume", 0.05, 1.0, float(o["volume"]), 0.05, format="percent", key="fo_volume", on_change=focus_changed, args=("volume", "fo_volume"))
                 st.segmented_control("Alla distrazione successiva audio e video", [False, True], default=bool(o["riprendi"]), required=True, key="fo_riprendi",
@@ -2853,7 +2854,7 @@ def focus_options():
                              on_change=focus_changed, args=("sensibilita", "fo_sens"),
                              help="Se ti richiama mentre studi abbassala; se non si accorge che ti distrai alzala.")
     st.caption("Le immagini della webcam vengono analizzate sul Mac e buttate subito: non sono salvate né inviate. Conta dove guardano gli occhi, non dove è girata la testa. "
-               "I tuoi clic, di cui l'app legge solo la posizione, tengono precisa la mira. Un'occhiata sotto i 2 secondi non conta (sotto 1 secondo, se l'avviso parte dopo 1 secondo). "
+               "I tuoi clic, di cui l'app legge solo la posizione, tengono precisa la mira. Un'occhiata sotto i 2 secondi non conta, a meno che tu non abbia scelto un avviso più rapido. "
                "Mentre registri una ripetizione guardare altrove non è una distrazione. Se ti allontani per più di 5 minuti la sessione va in pausa da sola.")
 
 

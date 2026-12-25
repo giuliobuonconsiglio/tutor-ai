@@ -616,8 +616,9 @@ final class Focus: NSObject {
             let mic = recording()
             let why = mic ? nil : judge.reason(look)
             lastReason = why
-            let wait = max(1, options["attesa"] as? Double ?? 8)
-            meter.leave = min(2, wait)                  // chi vuole l'avviso dopo 1 secondo conta anche le occhiate da 1 secondo
+            let wait = max(0.5, options["attesa"] as? Double ?? 8)
+            meter.leave = min(2, wait)                  // chi vuole l'avviso subito conta anche le occhiate più brevi
+            eyes.pace = wait < 2 ? 0.09 : 0.19          // e servono misure più fitte: la mediana arriva con due o tre misure di ritardo
             meter.tick(dt, at: offset, why)
             if meter.state == .focused {
                 alarmed = false
@@ -843,6 +844,13 @@ func focusSelfTest(_ photos: [String]) {
     let blink = quick.count
     play(&quick, &t, 1.2, .occhi)
     check(blink == 0 && quick.count == 1 && quick.awayFor >= 0.99, "avviso dopo 1 secondo")
+    quick = Meter()
+    quick.leave = 0.5
+    t = 0
+    for i in 0..<200 { t += 0.1; quick.tick(0.1, at: t, i % 20 < 3 ? .chiusi : nil) }       // battiti di ciglia lenti, uno ogni 2 secondi
+    let blinks = quick.count
+    for _ in 0..<6 { t += 0.1; quick.tick(0.1, at: t, .occhi) }
+    check(blinks == 0 && quick.count == 1, "avviso dopo mezzo secondo, ma non per un battito di ciglia")
     if !photos.isEmpty {
         do {
             let model = try IrisModel()

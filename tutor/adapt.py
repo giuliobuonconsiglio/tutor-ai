@@ -114,7 +114,7 @@ def _frame(ex: dict) -> list:
 def set_pace(con, eid: int, pace: dict, today: date | None = None) -> dict:
     """Cambia ore al giorno, argomenti al giorno o carico equilibrato, e tiene da parte il piano di prima (undo_pace)."""
     ex = db.exam(con, eid)
-    before = {"opzioni": ritmo.pace(ex["options"]), "contesto": _frame(ex),
+    before = {"opzioni": ritmo.pace(ex["options"]) | {k: ex["options"].get(k) for k in pace if k not in ritmo.KEYS}, "contesto": _frame(ex),
               "date": {str(c["id"]): c["planned_date"] for c in db.chapters(con, eid) if c["due"] is None}}
     db.update_exam(con, eid, options=dict(ex["options"], **pace, ritmo_prima=before))
     return adapt(con, eid, today, "ritmo di studio")

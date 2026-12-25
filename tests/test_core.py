@@ -2210,7 +2210,7 @@ def test_minutes_needed_is_enough_and_not_more(tmp_path):
     o, exam = ex["options"], ex["exam_date_d"]
     ts = ritmo.topics_of(db.chapters(con, ex["id"]), o)
     m = ritmo.minutes_needed(ts, t, exam, o)
-    ok = lambda x: ritmo.spread(ts, t, exam, dict(o, **ritmo.balanced(x, len(ts), t, exam, o)))["in_tempo"]  # noqa: E731
+    ok = lambda x: ritmo.spread(ts, t, exam, dict(o, **ritmo.balanced(x, o)))["in_tempo"]  # noqa: E731
     assert ok(m) and not ok(m - 30)
 
 
@@ -2229,3 +2229,49 @@ def test_pomodoro_dial():
     assert hand(0) == (100, 34) and hand(900) == (100, 166)             # a zero in alto, a metà in basso
     assert hand(450)[0] == 34 and hand(1350)[0] == 166                  # senso orario: a tre quarti dal termine è a destra
     assert "Resta 1 minuto" in p.dial(40, 300, "pausa", True) and "fermo" in p.dial(40, 300, "pausa", True)
+
+
+def test_simulator_dates_follow_the_plan_or_the_hours(tmp_path):
+    from tutor import adapt, ritmo
+    con, t = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    eid = _long_and_short(con, t)
+    adapt.set_pace(con, eid, ritmo.balanced(480, db.exam(con, eid)["options"]), t)
+    db.update_chapter(con, db.chapters(con, eid)[-1]["id"], planned_date="2027-01-24")
+    ex, chs = db.exam(con, eid), db.chapters(con, eid)
+    o, exam = ex["options"], ex["exam_date_d"]
+    use = ritmo.sim_dates(chs, [{"id": -1, "minuti": 60}], t, exam, o)
+    assert {c["id"]: c["planned_date"] for c in chs} == {k: v.isoformat() for k, v in use.items() if k > 0} and use[-1] >= t
+    mins = {c["id"]: planner.est_minutes(c["text"]) for c in chs}
+
+    def heaviest(dates):
+        day = {}
+        for k, d in dates.items():
+            day[d] = day.get(d, 0) + mins[k]
+        return max(day.values())
+    by_count = ritmo.sim_dates(chs, [], t, exam, o, {"nuovi_al_giorno": 4, "limita_per_tempo": False})
+    by_hours = ritmo.sim_dates(chs, [], t, exam, o, ritmo.balanced(480, o))
+    assert heaviest(by_hours) < heaviest(by_count)
+    assert ritmo.sim_dates(chs, [], t, None, o, ritmo.balanced(480, o))            # anche senza data d'esame
+
+
+def test_topic_cap_is_optional_when_hours_decide():
+    t, exam = date(2026, 12, 28), date(2027, 1, 27)
+    ts = [{"id": i, "minuti": 20} for i in range(20)]
+    o = dict(db.DEFAULT_OPTIONS, limita_per_tempo=True, minuti_al_giorno=240, nuovi_al_giorno=2)
+    capped = planner.distribute(ts, t, exam, o)[0]
+    free = planner.distribute(ts, t, exam, dict(o, tetto_argomenti=False))[0]
+    first = t.isoformat()
+    assert list(capped.values()).count(first) == 2 and list(free.values()).count(first) == 6      # 120 minuti per i nuovi
+    assert "4 ore" in planner.pace_text(o) and "massimo" not in planner.pace_text(dict(o, tetto_argomenti=False))
+
+
+def test_simulator_settings_applied_with_new_hours_can_be_undone(tmp_path):
+    from tutor import adapt, ritmo
+    con, t = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    eid = _long_and_short(con, t)
+    adapt.adapt(con, eid, t)
+    before, o = db.chapters(con, eid), db.exam(con, eid)["options"]
+    adapt.set_pace(con, eid, ritmo.balanced(480, o) | {"ritenzione_desiderata": 0.8}, t)
+    assert db.exam(con, eid)["options"]["ritenzione_desiderata"] == 0.8
+    adapt.undo_pace(con, eid, t)
+    assert db.chapters(con, eid) == before and db.exam(con, eid)["options"]["ritenzione_desiderata"] == o["ritenzione_desiderata"]

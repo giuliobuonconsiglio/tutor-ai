@@ -865,7 +865,7 @@ Vincoli:
 - Tutti gli argomenti vanno introdotti entro circa il 65% del tempo disponibile, così ogni argomento
   ha almeno 3-4 ripassi prima dell'esame. Gli ultimi giorni (circa il 15% finale, minimo 3) sono
   solo ripasso: nessun argomento nuovo.
-- Rispetta il numero di argomenti nuovi al giorno scelto dallo studente (meno nei giorni ridotti).
+- Rispetta il ritmo scelto dallo studente, in ore o in argomenti nuovi al giorno (meno nei giorni ridotti).
   Non programmare argomenti nuovi nei giorni di riposo.
 - Segui l'ordine logico della materia (prima i prerequisiti); anticipa gli argomenti ad alta
   priorità d'esame (quelli fondamentali e più chiesti all'orale) e quelli lunghi o difficili.
@@ -939,6 +939,8 @@ def distribute(topics: list[dict], today: date, exam: date, opts: dict) -> tuple
     if len(topics) > sum(caps):
         caps = new_caps(days, opts, n * len(topics) / max(sum(caps), 1) + 0.01)
     by_time = bool(opts.get("limita_per_tempo"))
+    if by_time and not opts.get("tetto_argomenti", True):       # decidono solo le ore
+        caps, overload = [len(topics)] * len(days), 0.0
     mcap = [agenda.capacity(d, opts) * NEW_SHARE for d in days]
     out, i, used, used_m = {}, 0, 0, 0.0
     for t in topics:
@@ -951,6 +953,15 @@ def distribute(topics: list[dict], today: date, exam: date, opts: dict) -> tuple
     return out, overload
 
 
+def pace_text(opts: dict) -> str:
+    """Il ritmo scelto, a parole."""
+    n = opts.get("nuovi_al_giorno", 2)
+    if not opts.get("limita_per_tempo"):
+        return f"{n} argomenti nuovi in un giorno normale"
+    cap = f", al massimo {n} argomenti nuovi" if opts.get("tetto_argomenti", True) else ""
+    return f"{fmt_num(opts.get('minuti_al_giorno', 180) / 60)} ore in un giorno normale, ripassi compresi{cap}"
+
+
 def fallback_plan(topics: list[dict], today: date, exam: date, opts: dict) -> dict:
     """Piano locale: argomenti in ordine, al ritmo scelto, compatibilmente con il calendario."""
     if opts.get("priorita_nel_piano"):
@@ -958,10 +969,13 @@ def fallback_plan(topics: list[dict], today: date, exam: date, opts: dict) -> di
     dates, overload = distribute(topics, today, exam, opts)
     used = len(set(dates.values()))
     last = max(dates.values()) if dates else today.isoformat()
-    strategia = (f"Piano automatico: {len(topics)} argomenti, {opts.get('nuovi_al_giorno', 2)} nuovi in un giorno normale, "
+    strategia = (f"Piano automatico: {len(topics)} argomenti, {pace_text(opts)}, "
                  f"introdotti in {used} giorni di studio secondo il tuo calendario (ultimo il "
                  f"{date.fromisoformat(last).strftime('%d/%m')}). Poi solo ripassi spaziati fino all'esame.")
-    if overload > 1.05:
+    if opts.get("limita_per_tempo"):
+        if date.fromisoformat(last) > last_new_day(today, exam):
+            strategia += " Attenzione: con queste ore finiresti gli argomenti nuovi troppo a ridosso dell'esame."
+    elif overload > 1.05:
         strategia += (f" Attenzione: con questo ritmo finiresti le prime ripetizioni troppo a ridosso dell'esame. "
                       f"Servirebbero almeno {suggest_new_per_day(len(topics), today, exam, opts)} argomenti nuovi al giorno.")
     return {"strategia": strategia, "fasi": [],
@@ -1014,10 +1028,7 @@ def make_plan(exam_name: str, profile: str, topics: list[dict], today: date, exa
               for t in topics]
     user = (f"Esame: {exam_name} (profilo {profile}). Oggi: {today.isoformat()} ({agenda.WEEKDAYS[today.weekday()]}). "
             f"Data esame: {exam.isoformat()}. Giorni disponibili: {(exam - today).days}. "
-            f"Argomenti nuovi al giorno scelti dallo studente: {opts.get('nuovi_al_giorno', 2)} in un giorno normale "
-            "(meno nei giorni ridotti, nessuno nei giorni di riposo)."
-            + (f" Limite di tempo: {opts.get('minuti_al_giorno', 180)} minuti al giorno." if opts.get("limita_per_tempo") else "")
-            + "\n"
+            f"Ritmo scelto dallo studente: {pace_text(opts)} (meno nei giorni ridotti, niente nei giorni di riposo).\n"
             f"Calendario: {calendar_summary(today, exam, opts)} Nei giorni di riposo non si studia; nei giorni "
             "ridotti programma meno argomenti nuovi.\n"
             f"Ultimo giorno consigliato per argomenti nuovi: {intro_deadline(today, exam).isoformat()}.\n\n"

@@ -180,7 +180,7 @@ CREATE INDEX IF NOT EXISTS revlog_ch ON revlog(chapter_id, reviewed_at);
 
 DEFAULT_OPTIONS = {
     "attivo": True,                # spento: l'esame resta salvato ma esce da menu, piani, carichi e statistiche (adapt.set_active)
-    "nuovi_al_giorno": 2,          # argomenti nuovi in un giorno normale: è la scelta principale del piano
+    "nuovi_al_giorno": 2,          # argomenti nuovi in un giorno normale: conta se il piano non si regola sulle ore, o come tetto
     "ordine_sbobine": True,        # i capitoli nuovi si studiano nella stessa sequenza delle sbobine
     "max_ripassi_al_giorno": 15,
     "minuti_al_giorno": 180,
@@ -195,6 +195,7 @@ DEFAULT_OPTIONS = {
     "nascondi_sbobina_nei_ripassi": True,
     "indicazioni_piano": "",       # istruzioni personali aggiunte al prompt quando DeepSeek crea il piano
     "priorita_nel_piano": False,   # se vero le priorità decidono ordine dei nuovi e frequenza dei ripassi (adapt.weigh)
+    "tetto_argomenti": True,       # con il carico equilibrato: falso = decidono solo le ore, senza un massimo di argomenti
     "limita_per_tempo": False,     # se vero il piano rispetta anche i minuti al giorno (altrimenti solo il numero di argomenti): «Carico equilibrato»
 }
 

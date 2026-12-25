@@ -230,12 +230,13 @@ Mostra tempo, pagine e giorno più pesante, ricordo per livello di priorità e q
 indietro. Le tue priorità non sono giudicate solo con le tue priorità: si guarda anche cosa succede se hai torto e, con almeno
 20 domande vere in *Domande d'esame*, decidono quelle. Sotto una domanda su 100 l'app dice che la differenza non conta.
 
-## Ritmo in argomenti al giorno
+## Ritmo di studio
 
-Il piano parte da **quanti argomenti nuovi vuoi fare al giorno** (in 🏁 Nuovo esame e in ⚙️ Opzioni). L'app ti
-dice subito se con quel ritmo finisci le prime ripetizioni in tempo e, se no, quanti argomenti al giorno servono.
-I cursori dei giorni della settimana regolano il **carico di ripetizioni** (nuovi e ripassi): un giorno ridotto
-ne ha una frazione, un giorno di riposo nessuno.
+Il piano si regola sulle **ore al giorno** (in 🏁 Nuovo esame, in 🗓️ Piano e in ⚙️ Opzioni). Gli argomenti sono troppo diversi per
+lunghezza per contarli: con lo stesso numero al giorno capitano giornate leggere e altre impossibili. Un **massimo di argomenti nuovi
+al giorno** si può aggiungere, ma è facoltativo. Se preferisci contare gli argomenti, spegni «Carico equilibrato»: l'app dice se con quel
+numero finisci in tempo e, se no, quanti ne servono. I cursori dei giorni della settimana regolano il carico (nuovi e ripassi): un giorno
+ridotto ne ha una frazione, un giorno di riposo nessuno.
 
 ### Tempo di studio al giorno e «Carico equilibrato»
 
@@ -258,10 +259,10 @@ tempo e la tabella di **tutte le review**.
 
 ## 🧪 Simulatore FSRS
 
-Funziona come il simulatore FSRS di Anki: imposti giorni da simulare, argomenti nuovi in più, nuovi al giorno,
-ripassi massimi, ritenzione desiderata e intervallo massimo, e ottieni le curve di **review al giorno**,
-**tempo al giorno** e **argomenti memorizzati**. Puoi aggiungere più simulazioni per confrontarle e applicare
-i parametri dell'ultima alle opzioni dell'esame.
+Funziona come il simulatore FSRS di Anki, ma parte dal **piano che stai seguendo**, con le sue date. Con **Altre ore al giorno**
+distribuisce di nuovo gli argomenti guardando quanto sono lunghi. Scegli anche giorni da simulare, argomenti in più, ripassi massimi,
+ritenzione desiderata e intervallo massimo, e ottieni le curve di **tempo**, **pagine** e **review al giorno**, gli **argomenti
+memorizzati** e il giorno più pesante. Puoi confrontare più simulazioni e applicare i parametri dell'ultima alle opzioni dell'esame.
 
 ## Indice dei capitoli (DeepSeek)
 

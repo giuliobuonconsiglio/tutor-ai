@@ -280,7 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             self.label.isHidden = true
             self.web.alphaValue = 1
             self.window.makeFirstResponder(self.web)
-            if self.selfTest { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.report() } }
+            if selfTest { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.report() } }
         }
     }
 

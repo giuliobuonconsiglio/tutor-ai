@@ -57,12 +57,12 @@ for (c, gold), (got, sec) in zip(sample, answers):
     if isinstance(got, str):
         print("FALLITO", c["title"], got)
         continue
+    cuts = [p for p, _ in got if p]
     ss = z.sentences(c["text"], 0, len(c["text"]))
     depth = z.shifts(c["text"], ss)
-    local = [ss[i + 1][0] for i in sorted(range(len(depth)), key=lambda i: -depth[i])[:len(got)]]
-    cuts = [p for p, _ in got]
+    local = [ss[i + 1][0] for i in sorted(range(len(depth)), key=lambda i: -depth[i])[:len(cuts)]]
     rows.append([score(ss, gold, x, n) for x in (cuts, local) for n in (0, 1)])
-    print(f"{c['title'][:50]:50} titoli {len(gold):3} DeepSeek {len(got):3} in {sec:4.1f} s · " + " ".join(f"{v:.2f}" for v in rows[-1]))
+    print(f"{c['title'][:50]:50} titoli {len(gold):3} DeepSeek {len(cuts):3} in {sec:4.1f} s · " + " ".join(f"{v:.2f}" for v in rows[-1]))
 print("media F1 · DeepSeek esatto, a una frase · locale esatto, a una frase:", " ".join(f"{sum(c) / len(rows):.3f}" for c in zip(*rows)))
 z.titles = real
 

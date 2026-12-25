@@ -73,6 +73,8 @@ def titles(text: str) -> tuple[tuple[int, int, str, int], ...]:
         for m in re.finditer(re.escape(foot) + r"\d{1,3}\s+", text):
             starts.add(m.end())
             skip.add(m.start())
+    shape = lambda x: re.sub(r"\d+", "#", x.strip())
+    lines = Counter(shape(x) for x in text.split("\n") if re.search(r"\d", x) and len(x) < 90)       # righe uguali a parte il numero: intestazioni di pagina
     out, last = [], -1
     for s in sorted(starts - skip):
         if s < last:
@@ -83,6 +85,8 @@ def titles(text: str) -> tuple[tuple[int, int, str, int], ...]:
             continue
         line, _, after = text[s:].partition("\n") if "\n" in seg or len(seg) < 260 else (seg, "", "")
         line = line.strip()
+        if lines[shape(line)] >= 3:
+            continue
         if m := re.match(r"(#{1,4})\s+(\S.{1,110})", line):
             found, end, level = m[2], s + len(line), min(3, len(m[1]))
         elif n := _caps_title(tokens):
@@ -177,7 +181,7 @@ Ogni tratto è una sequenza di frasi numerate. Indica le frasi in cui COMINCIA u
 diagnosi, da una malattia a un'altra, da un farmaco a un altro, da una via anatomica alla successiva).
 - Decidi solo dal contenuto, mai a intervalli regolari. Di solito un argomento occupa da {low} a {high} parole, ma può essere più breve o più lungo.
 - Non cominciare da una frase che continua quella prima («Inoltre», «Questo», una voce dello stesso elenco).
-- Non indicare la prima frase del tratto. Se il tratto parla di una cosa sola, non indicare niente.
+- Di ogni tratto indica sempre anche la prima frase, con il titolo di ciò che c'è all'inizio. Se il tratto parla di una cosa sola, indica soltanto quella.
 - "titolo": 2-6 parole, solo il nome dell'argomento, senza anticiparne il contenuto.
 Rispondi SOLO con un oggetto json: {{"argomenti": [{{"frase": 12, "titolo": "..."}}]}}"""
 
@@ -199,7 +203,7 @@ def stored(con, ch: dict) -> tuple[tuple[int, str], ...] | None:
 
 
 def ask(ch: dict, cli=None) -> list[tuple[int, str]]:
-    """Confini scelti da DeepSeek: [(posizione, titolo)]. Riceve solo i tratti lunghi senza titoli e risponde con i numeri delle frasi."""
+    """Argomenti trovati da DeepSeek: [(posizione, titolo)], compreso quello con cui comincia ogni tratto. Riceve solo i tratti lunghi senza titoli e risponde con i numeri delle frasi."""
     text, all_, first, blocks = ch["text"], [], set(), []
     for a, b in long_parts(text):
         ss = sentences(text, a, b)
@@ -215,10 +219,10 @@ def ask(ch: dict, cli=None) -> list[tuple[int, str]]:
             n = int(x["frase"])
             if not 1 <= n <= len(all_):
                 raise ValueError(f"la frase {n} non esiste")
-            if n not in first:
-                got[n] = " ".join(str(x.get("titolo") or "").split())[:80]
-        steps = Counter(y - x for x, y in zip(sorted(got), sorted(got)[1:]))
-        if len(got) >= 7 and steps.most_common(1)[0][1] >= 0.8 * (len(got) - 1):
+            got[n] = " ".join(str(x.get("titolo") or "").split())[:80]
+        inner = sorted(set(got) - first)
+        steps = Counter(y - x for x, y in zip(inner, inner[1:]))
+        if len(inner) >= 7 and steps.most_common(1)[0][1] >= 0.8 * (len(inner) - 1):
             raise ValueError("i numeri sono a intervalli regolari: scegli in base al contenuto")
         return {"argomenti": sorted(got.items())}
     low, high = SIZES["brevi"][0], SIZES["medie"][1] // 2

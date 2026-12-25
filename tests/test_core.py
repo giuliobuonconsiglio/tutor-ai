@@ -2059,7 +2059,7 @@ def test_sections_ask_deepseek_once_and_check_the_numbers(tmp_path, monkeypatch)
     z.find(con, ch)
     assert not ck.to_split(con, ch) and len(calls) == 1 and calls[0]["thinking"] is False
     a, b = ck.sections(con, ch)["ora"]
-    assert text[b:].startswith("La frase numero 40 ") and ck.title(con, ch, b, len(text)) == "Cuore, Rene"
+    assert ck.title(con, ch, a, b) == "Inizio" and text[b:].startswith("La frase numero 40 ") and ck.title(con, ch, b, len(text)) == "Cuore, Rene"
     ck.save_options(deepseek=False)
     assert not ck.to_split(con, ch) and ck.title(con, ch, b, len(text)) == ""
     db.update_chapter(con, ch["id"], text=text + " Una frase nuova in fondo.")

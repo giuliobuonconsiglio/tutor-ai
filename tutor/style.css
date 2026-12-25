@@ -168,3 +168,8 @@ html.mac [data-testid="stMainBlockContainer"] { padding-top: 2.6rem; }
 .st-key-vetro_esami [data-testid="stCheckbox"] label:has(input:checked) > div:not([data-testid]) { background: light-dark(#34c759, #30d158); }
 .st-key-vetro_esami [data-testid="stCheckbox"] label:has(input:checked) > div:not([data-testid]) > div { transform: translateX(20px); }
 .st-key-vetro_esami [data-testid="stCheckbox"] label:has(input:focus-visible) > div:not([data-testid]) { outline: 2px solid light-dark(#12788a, #6cc6d6); outline-offset: 2px; }
+
+/* scelta del tema, in fondo al menu: tre parti uguali su una riga */
+.st-key-tema [role="radiogroup"], .st-key-tema [data-testid="stButtonGroup"] > div { flex-wrap: nowrap; }
+.st-key-tema button { min-height: 0; height: 30px; padding: 0 0.3rem; flex: 1 1 0; }
+.st-key-tema button p { font-size: 0.8rem; }

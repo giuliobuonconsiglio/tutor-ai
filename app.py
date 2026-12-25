@@ -33,11 +33,14 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, confronto, ritmo, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro, checkpoint, sezioni
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, confronto, ritmo, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro, checkpoint, sezioni, tema
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
+if tema.apply():
+    st.rerun()
 st.html(Path(__file__).parent / "tutor/style.css")
+st.html(f"<style>:root {{ color-scheme: {tema.SCHEMES[tema.current()]}; }}</style>")      # finestre e menu a comparsa stanno fuori dalla pagina
 WEEKDAYS = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"]
 
 
@@ -3361,7 +3364,7 @@ def focus_day_chart(rows: list[dict]):
     names = ["Concentrato", "Non concentrato"]
     df = pd.DataFrame([{"giorno": r["giorno"].strftime("%d/%m"), "stato": n, "minuti": r[k] / 60, "tempo": fmt_span(r[k]), "ordine": i}
                        for r in rows for i, (n, k) in enumerate(zip(names, ("concentrato", "distratto")))])
-    st.altair_chart(alt.Chart(df).mark_bar(size=min(26, 520 // len(rows)), stroke="white", strokeWidth=0.5).encode(
+    st.altair_chart(alt.Chart(df).mark_bar(size=min(26, 520 // len(rows))).encode(
         x=alt.X("giorno:N", title=None, sort=None, axis=alt.Axis(labelAngle=0, labelOverlap=True)),
         y=alt.Y("minuti:Q", title="minuti al giorno"), order="ordine:Q",
         color=alt.Color("stato:N", title=None, scale=focus_scale(names), legend=alt.Legend(orient="top")),
@@ -3897,6 +3900,13 @@ def menu(pages: list[str], current: str, badges: dict[str, int]):
                           type="primary" if name == current else "secondary", width="stretch", on_click=open_page, args=(name,))
 
 
+def theme_choice():
+    """Chiaro, scuro o come il computer: vale per tutta l'app e resta scelto."""
+    st.session_state["tema"] = tema.current()
+    st.segmented_control("Tema", list(tema.NAMES), format_func=tema.NAMES.get, key="tema", required=True, width="stretch", label_visibility="collapsed",
+                         on_change=lambda: tema.choose(st.session_state["tema"]))
+
+
 keep_new_exam_form()
 read_save()
 if "goto" in st.session_state:
@@ -3934,6 +3944,7 @@ with st.sidebar:
     if page != "Pomodoro" and pomodoro.current():
         pomo_side()
     st.divider()
+    theme_choice()
     cm = deepseek.current_model()
     st.caption(("DeepSeek V4.1 Flash" if cm == "deepseek-flash" else cm) + f"  \nWhisper: {model_name()}"
                + (f"  \nVersione {release.current()}" if config.SHARED else ""))

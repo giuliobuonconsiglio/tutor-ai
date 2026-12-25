@@ -1,4 +1,4 @@
-# Colori e caratteri del tutor. Chiaro o scuro seguono l'aspetto del Mac.
+# Colori e caratteri del tutor. Chiaro o scuro: lo sceglie tema.py.
 [theme]
 font = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', sans-serif"
 headingFont = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', sans-serif"

@@ -2275,3 +2275,28 @@ def test_simulator_settings_applied_with_new_hours_can_be_undone(tmp_path):
     assert db.exam(con, eid)["options"]["ritenzione_desiderata"] == 0.8
     adapt.undo_pace(con, eid, t)
     assert db.chapters(con, eid) == before and db.exam(con, eid)["options"]["ritenzione_desiderata"] == o["ritenzione_desiderata"]
+
+
+def test_theme_choice(tmp_path, monkeypatch):
+    from streamlit import config as st_config
+    from tutor import deepseek, tema
+    monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "settings.json")
+    before = {k: st_config.get_option(k) for k in st_config.get_config_options() if k.startswith("theme.")}
+    try:
+        assert tema.current() == "auto"
+        tema.apply()
+        assert not tema.apply()                                             # niente di nuovo: la pagina non riparte
+        light, dark = st_config.get_option("theme.light.backgroundColor"), st_config.get_option("theme.dark.backgroundColor")
+        assert light and dark and st_config.get_option("theme.base") is None
+        for name, base, color in (("scuro", "dark", dark), ("chiaro", "light", light)):
+            tema.choose(name)
+            assert tema.current() == name and tema.apply() and not tema.apply()
+            assert (st_config.get_option("theme.base"), st_config.get_option("theme.backgroundColor")) == (base, color)
+            assert st_config.get_option("theme.light.backgroundColor") is None and st_config.get_option("theme.dark.backgroundColor") is None
+        tema.choose("auto")
+        assert tema.apply() and st_config.get_option("theme.dark.backgroundColor") == dark
+        deepseek.set_setting("tema", "viola")
+        assert tema.current() == "auto"
+    finally:
+        for k, v in before.items():
+            st_config.set_option(k, v)

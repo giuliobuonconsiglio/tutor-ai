@@ -58,7 +58,8 @@ xcode-select --install                     # solo se mancano gli strumenti di Ap
 
 Si apre con un doppio clic, in una finestra sua: avvia il tutor da sola e lo ferma quando chiudi la finestra. I dati restano
 nella cartella del tutor (menu Tutor AI → «Mostra la cartella del tutor») e gli aggiornamenti valgono subito anche per l'app.
-I colori stanno in `tutor/theme.toml` (chiaro e scuro seguono il Mac), spazi e riquadri in `tutor/style.css`.
+In fondo al menu scegli il tema: Auto (segue il computer), Chiaro o Scuro; resta scelto anche dopo aver chiuso l'app (`tutor/tema.py`).
+I colori stanno in `tutor/theme.toml`, spazi e riquadri in `tutor/style.css`.
 Se sposti la cartella, rilancia il secondo comando. In caso di problemi il registro è in `~/Library/Logs/Tutor AI.log`.
 
 ### 🎁 Copie per altri: pubblicare una versione

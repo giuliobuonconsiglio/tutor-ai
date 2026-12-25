@@ -55,12 +55,22 @@ body:not([data-tool="leggi"]) main { cursor: text; user-select: none; -webkit-us
 body:not([data-tool="leggi"]) .foglio { touch-action: none; }
 body[data-tool="togli"] main { cursor: pointer; }
 
+/* tema scuro: la vista «Testo» diventa scura; le pagine del PDF restano come nel file */
+.scuro .testo { --foglio: #262626; --riga: #97938d; --giallo: rgb(232 184 40 / 0.3); --giallo-riga: #d9a520; color: #e9e7e3; color-scheme: dark; }
+.scuro .testo .segni div, .scuro .testo .prova div { mix-blend-mode: normal; }
+.scuro .testo .segni .non_chiesto { background: linear-gradient(transparent calc(50% - 1px), var(--riga) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)), #3b3a38; }
+.scuro .testo .prova .non_chiesto { --velo: rgb(38 38 38 / 0.62); }
+.scuro .testo .segni .mancato { background: rgb(224 92 60 / 0.3); }
+.scuro .testo .segni .qui { background: rgb(224 92 60 / 0.5); }
+
 /* checkpoint: il testo dopo la sezione è coperto */
 .coperta { position: absolute; z-index: 6; background: #f4f2ee; cursor: default; }
 .coperta.riga-sola { background: #e6e3dd; border-radius: 3px; }
 .soglia { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; padding: 16px; color: #2c2c2b; border-top: 2px dashed rgb(30 50 60 / 0.25); }
 .soglia button { --scelto: #12788a; }
 .foglio > .soglia { position: absolute; left: 0; right: 0; z-index: 7; background: #f4f2ee; }
+.scuro .testo .coperta, .scuro .testo > .soglia { background: #302f2d; color: #e9e7e3; border-color: rgb(255 255 255 / 0.2); }
+.scuro .testo .coperta.riga-sola { background: #3b3a38; }
 main > .soglia { margin: 0 auto 24px; max-width: 48rem; color: var(--testo); border: 0; }
 
 #avviso { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: 90%; padding: 9px 16px; border-radius: 14px; background: #2c2c2b; color: #fff; font-size: 14px; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 9; }

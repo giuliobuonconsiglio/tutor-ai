@@ -287,6 +287,8 @@ SKIP_RULES = """
 PARTI CHE ALL'ESAME NON CHIEDONO. Lo studente sa che alcune parti della sbobina non vengono chieste e le salta APPOSTA: non le ha
 dimenticate. Nel testo sono racchiuse tra [[NON CHIESTO]] e [[/NON CHIESTO]].
 - Valuta come se quelle parti non fossero nella sbobina: completezza, scaletta e tutti i punteggi si misurano solo sul resto.
+- Se una sezione della scaletta attesa (es. l'epidemiologia) sta tutta in quelle parti, toglila dalla scaletta: non notare che manca, neanche
+  nelle motivazioni dei punteggi, e non scrivere che era "non richiesta".
 - Non citarle mai tra concetti mancanti, "mancava", errori, consigli o cose da ripassare, e non dire che lo studente le ha saltate.
 - Non fare domande su quelle parti.
 - Se lo studente ne parla lo stesso, non premiarlo e non penalizzarlo, nemmeno se sbaglia un dettaglio.

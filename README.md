@@ -312,6 +312,17 @@ programma e non la pagina, quindi va avanti anche in un'altra app; a ogni cambio
 durante lo studio il conto si ferma. Con una sessione di *Concentrazione* aperta, nelle pause si ferma anche la webcam: niente avvisi e niente distrazioni contate.
 Il codice è in `tutor/pomodoro.py`.
 
+## 📖 Leggi: la sbobina dentro l'app
+
+**📖 Leggi** apre il PDF alle pagine dell'argomento. Con *Importante* (tasto 1) e *Non lo chiedono* (tasto 2) trascini sulle frasi; con *Togli* (3)
+le ripulisci. Le parti che all'esame non chiedono arrivano a DeepSeek come **saltate apposta**: non contano come dimenticate nella
+valutazione e nella simulazione, e non diventano domande, errori da ripassare o punti della scheda finale. Le importanti, se le
+ometti, vanno in cima ai concetti mancanti, senza cambiare i punteggi, e hanno la precedenza nella scheda.
+
+L'app conserva i PDF da quando crei l'esame (`data/sbobine/`). Per gli esami creati prima, *Collega i PDF delle sbobine* li riconosce dal testo:
+argomenti, piano e ripassi non cambiano. La vista *Testo* funziona anche senza PDF, con i Word e con le scansioni.
+Il codice è in `tutor/reader.py` e `tutor/reader_ui/`; le pagine le disegna pdf.js di Mozilla 6.5.438 (licenza Apache 2.0), incluso nell'app.
+
 ## 👁️ Concentrazione (solo app per Mac)
 
 **👁️ Concentrazione** usa la webcam per capire se stai guardando lo schermo, anche mentre studi in un'altra app: segue la

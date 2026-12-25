@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lettore</title>
+<link rel="stylesheet" href="lettore.css">
+</head>
+<body>
+<header id="barra">
+  <div class="gruppo" id="strumenti" role="group" aria-label="Strumenti">
+    <button data-tool="leggi" title="Scorri e copia il testo (Esc)"><svg viewBox="0 0 20 20"><path d="M4 3l11 6-5 1.5L8 16z"/></svg>Leggi</button>
+    <button data-tool="importante" title="Trascina sulle frasi importanti (1)"><i class="campione importante"></i>Importante</button>
+    <button data-tool="non_chiesto" title="Trascina sulle parti che all'esame non chiedono (2)"><i class="campione non_chiesto"></i>Non lo chiedono</button>
+    <button data-tool="togli" title="Clicca un segno, o trascina sulla parte da pulire (3)"><svg viewBox="0 0 20 20"><path d="M8 4l8 8-4 4H8l-4-4z M8 16h9"/></svg>Togli</button>
+  </div>
+  <button id="annulla" title="Annulla (Cmd o Ctrl + Z)" disabled><svg viewBox="0 0 20 20"><path d="M7 4L3 8l4 4 M3 8h9a4 4 0 0 1 0 8H8"/></svg>Annulla</button>
+  <span class="spazio"></span>
+  <span id="dove"></span>
+  <div class="gruppo">
+    <button id="meno" aria-label="Rimpicciolisci">−</button>
+    <button id="zoom" title="Adatta alla larghezza">100%</button>
+    <button id="piu" aria-label="Ingrandisci">+</button>
+  </div>
+</header>
+<main id="fogli"></main>
+<div id="avviso" role="status"></div>
+<script type="module" src="lettore.js"></script>
+</body>
+</html>

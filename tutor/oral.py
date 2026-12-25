@@ -186,7 +186,7 @@ QUESTA È UNA SIMULAZIONE D'ESAME. La trascrizione contiene il colloquio intero:
 """ + ANSWER_KEYS
 
 
-def evaluate_topic(topic: dict, text: str, profile_key: str, materia: str, rubric: dict, cli=None) -> tuple[dict, dict, str]:
+def evaluate_topic(topic: dict, text: str, profile_key: str, materia: str, rubric: dict, cli=None, notes: str = "") -> tuple[dict, dict, str]:
     """Valuta un argomento. Ritorna (valutazione, metriche di fluenza, trascrizione)."""
     turns = topic["turni"]
     tr = merged(turns)
@@ -209,19 +209,20 @@ def evaluate_topic(topic: dict, text: str, profile_key: str, materia: str, rubri
         d = evaluate.validate(d, rubric, profile_key)
         d["domande_del_professore"] = []
         return d
-    ev = evaluate.evaluate(topic["titolo"], text, ann, m, profile_key, materia, rubric, client=cli, notes=EXAM_NOTES,
+    ev = evaluate.evaluate(topic["titolo"], text, ann, m, profile_key, materia, rubric, client=cli, notes=notes + EXAM_NOTES,
                            check=check, purpose="simulazione: voto")
     return ev, m, ann
 
 
-def evaluate_all(state: dict, texts: dict[int, str], profile_key: str, materia: str, rubric: dict, cli=None) -> list[Exception]:
+def evaluate_all(state: dict, texts: dict[int, str], profile_key: str, materia: str, rubric: dict, cli=None,
+                 notes: dict[int, str] | None = None) -> list[Exception]:
     """Valuta in parallelo gli argomenti che mancano e li scrive nello stato. Ritorna gli errori: gli argomenti già
     valutati restano, quindi si può riprovare senza ripagarli."""
     todo = [t for t in state["argomenti"] if t["ev"] is None]
     errors = []
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = [(t, pool.submit(evaluate_topic, t, texts[t["cid"]], profile_key,
-                                t.get("materia") or materia, rubric, cli)) for t in todo]
+                                t.get("materia") or materia, rubric, cli, (notes or {}).get(t["cid"], ""))) for t in todo]
         for t, job in jobs:
             try:
                 t["ev"], t["m"], t["ann"] = job.result()
@@ -263,10 +264,13 @@ Errori "grave" solo se su un concetto fondamentale o clinicamente pericoloso.
 Rispondi solo in json: {{"risposte": [{chiavi}]}} con una sola voce e n = 1."""
 
 
-def evaluate_answer(question: str, annotated: str, title: str, text: str, materia: str, cli=None) -> dict:
+ASKED_SKIPPED = "\nSe però è proprio la domanda a riguardare una di quelle parti, valuta la risposta normalmente."
+
+
+def evaluate_answer(question: str, annotated: str, title: str, text: str, materia: str, cli=None, notes: str = "") -> dict:
     user = (f"## Capitolo della sbobina: {title}\n<<<SBOBINA\n{text}\nSBOBINA>>>\n\n## Domanda\n{question}\n\n"
             f"## Risposta dello studente\n<<<RISPOSTA\n{annotated}\nRISPOSTA>>>\n\nRispondi in json.")
-    d = deepseek.json_call(ANSWER_SYSTEM.format(materia=materia or "n.d.", titolo=title, chiavi=ANSWER_KEYS), user,
+    d = deepseek.json_call(ANSWER_SYSTEM.format(materia=materia or "n.d.", titolo=title, chiavi=ANSWER_KEYS) + (notes + ASKED_SKIPPED if notes else ""), user,
                            lambda d: dict(d, risposte=clean_answers(d.get("risposte"), 1)), cli=cli, max_tokens=8000,
                            effort="low", purpose="domande del professore", detail=title)
     return d["risposte"][0]

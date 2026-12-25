@@ -113,6 +113,11 @@
 .st-key-sbobina { background: light-dark(rgb(255 255 255 / 0.75), rgb(25 25 25 / 0.6)); border-radius: 14px; }
 .st-key-sbobina [data-testid="stMarkdownContainer"] { max-width: 44rem; margin: 0 auto; line-height: 1.7; }
 
+/* lettore: più largo delle altre pagine */
+[data-testid="stMainBlockContainer"]:has(.st-key-lettore) { max-width: 1280px; }
+[data-testid="stMainBlockContainer"]:has(.st-key-lettore) .st-key-testata::before { height: 48px; }
+.st-key-lettore iframe { border-radius: 16px; border: 1px solid var(--bordo); box-shadow: var(--rilievo); }
+
 /* i quattro tasti di Anki, dal rosso al blu */
 [class*="st-key-voti"] button { min-height: 4rem; border-radius: 16px; }
 [class*="st-key-voti"] [data-testid="stColumn"]:nth-child(1) button[kind="secondary"] { color: light-dark(#b83f37, #ef8a83); }

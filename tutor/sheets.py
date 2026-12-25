@@ -8,7 +8,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
-from . import asked, db, deepseek, mistakes, usage
+from . import asked, db, deepseek, mistakes, reader, usage
 
 MAX_ERRORS, MAX_ASKED = 6, 5
 OUT_TOKENS = 2500       # stima dei token di risposta di una scheda
@@ -30,7 +30,7 @@ def signature(text: str) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
-def generate(ch: dict, errors: list[dict], questions: list[dict], cli=None) -> dict:
+def generate(ch: dict, errors: list[dict], questions: list[dict], cli=None, notes: str = "") -> dict:
     def check(d: dict) -> dict:
         for k in ("scaletta", "punti_chiave", "da_memorizzare", "non_confondere"):
             d[k] = [str(x).strip() for x in d.get(k) or [] if str(x).strip()] if isinstance(d.get(k), list) else []
@@ -43,30 +43,32 @@ def generate(ch: dict, errors: list[dict], questions: list[dict], cli=None) -> d
         user += "## Errori dello studente\n" + "\n".join(f"- {e['question']} → {e['answer']}" for e in errors[:MAX_ERRORS]) + "\n\n"
     if questions:
         user += "## Domande davvero fatte all'esame\n" + "\n".join(f"- {q['question']}" for q in questions[:MAX_ASKED]) + "\n\n"
-    return deepseek.json_call(SYSTEM, user + "Rispondi in json.", check, cli=cli, max_tokens=8000, effort="low",
+    return deepseek.json_call(SYSTEM + notes, user + "Rispondi in json.", check, cli=cli, max_tokens=8000, effort="low",
                               purpose="scheda finale", detail=ch["title"])
 
 
 def stored(con, exam_id: int) -> dict[int, dict]:
-    """Capitolo → scheda salvata; "vecchia" se il testo del capitolo è cambiato dopo."""
-    out = {}
-    for r in db.rows(con.execute("SELECT s.*, c.text FROM sheets s JOIN chapters c ON c.id = s.chapter_id WHERE c.exam_id=?",
-                                 (exam_id,))):
-        out[r["chapter_id"]] = dict(json.loads(r["sheet_json"]), vecchia=r["sig"] != signature(r["text"]), creata=r["created_at"])
+    """Capitolo → scheda salvata; "vecchia" se il testo del capitolo o le parti segnate sono cambiati dopo."""
+    out, by = {}, {c["id"]: c for c in db.chapters(con, exam_id)}
+    for r in db.rows(con.execute("SELECT s.* FROM sheets s JOIN chapters c ON c.id = s.chapter_id WHERE c.exam_id=?", (exam_id,))):
+        out[r["chapter_id"]] = dict(json.loads(r["sheet_json"]), creata=r["created_at"],
+                                    vecchia=r["sig"] != signature("".join(reader.study_text(con, by[r["chapter_id"]]))))
     return out
 
 
 def build(con, chapters: list[dict], cli=None, progress=lambda done, tot: None) -> list[Exception]:
     """Scrive le schede dei capitoli dati, 4 alla volta; ognuna è salvata appena pronta. Ritorna gli errori."""
     errors, done = [], 0
+    texts = {c["id"]: reader.study_text(con, c) for c in chapters}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = {pool.submit(generate, c, mistakes.of_chapter(con, c["id"]), asked.listing(con, c["exam_id"], c["id"]), cli): c
+        jobs = {pool.submit(generate, dict(c, text=texts[c["id"]][0]), mistakes.of_chapter(con, c["id"]), asked.listing(con, c["exam_id"], c["id"]), cli,
+                            texts[c["id"]][1]): c
                 for c in chapters}
         for job in as_completed(jobs):
             c = jobs[job]
             try:
                 con.execute("INSERT OR REPLACE INTO sheets(chapter_id, sheet_json, sig, created_at) VALUES (?,?,?,?)",
-                            (c["id"], json.dumps(job.result(), ensure_ascii=False), signature(c["text"]), db.now()))
+                            (c["id"], json.dumps(job.result(), ensure_ascii=False), signature("".join(texts[c["id"]])), db.now()))
                 con.commit()
             except Exception as e:
                 errors.append(e)

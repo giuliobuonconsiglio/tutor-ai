@@ -49,8 +49,8 @@ class Exam:
 
 
 def active(exams: list[dict], today: date) -> list[dict]:
-    """Esami con una data non ancora passata, dal più vicino."""
-    return sorted((e for e in exams if e["exam_date_d"] and e["exam_date_d"] > today), key=lambda e: e["exam_date_d"])
+    """Esami accesi con una data non ancora passata, dal più vicino."""
+    return sorted((e for e in exams if e["options"]["attivo"] and e["exam_date_d"] and e["exam_date_d"] > today), key=lambda e: e["exam_date_d"])
 
 
 def load_exam(con, ex: dict, weight: float | None = None, chs: list[dict] | None = None) -> Exam:

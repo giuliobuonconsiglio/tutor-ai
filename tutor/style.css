@@ -142,3 +142,18 @@ html.mac [data-testid="stMainBlockContainer"] { padding-top: 2.6rem; }
 .orologio { font-size: 4.2rem; line-height: 1.1; font-weight: 650; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .st-key-vetro_pomo_menu { padding: 0.45rem 0.7rem; }
 .st-key-vetro_pomo_menu p { margin: 0; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
+
+/* esami accesi e spenti: righe e interruttori come nelle Impostazioni di Apple */
+.st-key-vetro_esami { gap: 0; padding: 0.3rem 1.1rem; }
+[class*="st-key-esame_"] { padding: 0.7rem 0; flex-wrap: nowrap; }
+.st-key-vetro_esami > * + * { border-top: 1px solid var(--bordo); }
+[class*="st-key-esame_"] p, [class*="st-key-esame_"] [data-testid="stMarkdownContainer"] { margin: 0; line-height: 1.45; }
+[class*="st-key-esame_off"] [data-testid="stMarkdownContainer"] strong { color: var(--tenue); font-weight: 500; }
+.st-key-vetro_esami [data-testid="stCheckbox"] label { padding: 0; }
+.st-key-vetro_esami [data-testid="stCheckbox"] label > div:not([data-testid]) { box-sizing: border-box; flex: none; width: 51px; height: 31px; margin: 0; padding: 2px; border: 0;
+    border-radius: 31px; display: flex; align-items: center; justify-content: flex-start; background: light-dark(#e9e9ea, #39393d); transition: background 0.25s; }
+.st-key-vetro_esami [data-testid="stCheckbox"] label > div:not([data-testid]) > div { flex: none; width: 27px; height: 27px; margin: 0; border-radius: 50%; background: #fff; transform: none;
+    box-shadow: 0 3px 8px rgb(0 0 0 / 0.15), 0 1px 1px rgb(0 0 0 / 0.16); transition: transform 0.25s cubic-bezier(0.3, 0.8, 0.4, 1); }
+.st-key-vetro_esami [data-testid="stCheckbox"] label:has(input:checked) > div:not([data-testid]) { background: light-dark(#34c759, #30d158); }
+.st-key-vetro_esami [data-testid="stCheckbox"] label:has(input:checked) > div:not([data-testid]) > div { transform: translateX(20px); }
+.st-key-vetro_esami [data-testid="stCheckbox"] label:has(input:focus-visible) > div:not([data-testid]) { outline: 2px solid light-dark(#12788a, #6cc6d6); outline-offset: 2px; }

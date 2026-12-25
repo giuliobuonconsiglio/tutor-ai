@@ -2055,3 +2055,40 @@ def test_defaults_from_plan_saved_before():
     ex = {"plan": {"argomenti": [{"id": 1, "priorita": "alta"}, {"id": 2, "priorita": "media", "predefinita": "bassa"}]}}
     chs = [{"id": i, "priority": "media", "priority_set": s, "priority_auto": None} for i, s in ((1, 1), (2, 1), (3, 0), (4, 1))]
     assert confronto.defaults(ex, chs) == {1: "alta", 2: "bassa", 3: "media", 4: "media"}
+
+
+def _psi_and_neuro(con, today):
+    ids = []
+    for name, days in (("Psichiatria", 28), ("Neurologia", 33)):
+        eid = db.add_exam(con, name, today + timedelta(days=days), "clinico", dict(CAL))
+        for i in range(12):
+            db.add_chapter(con, eid, f"{name} {i}", "parola " * 1500, i)
+        ids.append(eid)
+    return ids
+
+
+def test_exam_switched_off_counts_nowhere_and_comes_back_whole(tmp_path):
+    from tutor import adapt, multi
+    con, today = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    a, b = _psi_and_neuro(con, today)
+    for e in (a, b):
+        adapt.adapt(con, e, today)
+    before, other = db.chapters(con, a), db.chapters(con, b)
+    assert adapt.set_active(con, a, False, today) is None               # piani separati: l'altro non si sposta
+    assert [e["id"] for e in db.enabled(con)] == [b] == [e["id"] for e in multi.active(db.exams(con), today)]
+    assert db.chapters(con, a) == before and db.chapters(con, b) == other
+    adapt.set_active(con, a, True, today)
+    assert len(db.enabled(con)) == 2 and db.chapters(con, a) == before
+
+
+def test_exam_switched_off_leaves_the_combined_plan(tmp_path):
+    from tutor import adapt, multi
+    con, today = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    a, b = _psi_and_neuro(con, today)
+    multi.save(con, [db.exam(con, a), db.exam(con, b)], today, 240, 0.3)
+    before, other = db.chapters(con, a), db.chapters(con, b)
+    assert adapt.set_active(con, a, False, today) > 0
+    assert multi.combined(con, today) == [] and db.chapters(con, a) == before
+    adapt.set_active(con, a, True, today)
+    assert len(multi.combined(con, today)) == 2
+    assert db.chapters(con, a) == before and db.chapters(con, b) == other

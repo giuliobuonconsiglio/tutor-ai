@@ -271,7 +271,11 @@ blocchi di ~2000 parole, meno preciso).
 
 ## Più esami insieme
 
-**🧭 Tutti gli esami** somma statistiche e carico di tutti gli esami in arrivo e consiglia come dividere lo studio.
+In cima a **🧭 Tutti gli esami** c'è un interruttore per ogni esame. Un esame spento sparisce dal menu e non conta più in piani,
+carichi, ripassi del giorno e statistiche sommate, ma argomenti, PDF, date e progressi restano salvati: riacceso, riparte da lì.
+Se seguiva il piano combinato, gli altri esami si ridistribuiscono subito.
+
+La pagina somma statistiche e carico di tutti gli esami in arrivo e consiglia come dividere lo studio.
 Indichi le ore al giorno complessive e la pesantezza di ogni materia; l'app simula con FSRS sei divisioni del tempo e
 confronta capitoli coperti e ricordo stimato il giorno di ciascun esame, senza sacrificare quello più vicino. Se le ore
 non bastano dice quante ne servono. **Applica ai piani** scrive le date in tutti gli esami: da lì i piani si riadattano

@@ -174,6 +174,7 @@ CREATE INDEX IF NOT EXISTS revlog_ch ON revlog(chapter_id, reviewed_at);
 """
 
 DEFAULT_OPTIONS = {
+    "attivo": True,                # spento: l'esame resta salvato ma esce da menu, piani, carichi e statistiche (adapt.set_active)
     "nuovi_al_giorno": 2,          # argomenti nuovi in un giorno normale: è la scelta principale del piano
     "ordine_sbobine": True,        # i capitoli nuovi si studiano nella stessa sequenza delle sbobine
     "max_ripassi_al_giorno": 15,
@@ -253,6 +254,11 @@ def add_exam(con, name: str, exam_date: date | None, profile: str, options: dict
 
 def exams(con) -> list[dict]:
     return [_exam(r) for r in rows(con.execute("SELECT * FROM exams ORDER BY exam_date IS NULL, exam_date"))]
+
+
+def enabled(con) -> list[dict]:
+    """Gli esami accesi: quelli spenti restano salvati, ma non contano da nessuna parte."""
+    return [e for e in exams(con) if e["options"]["attivo"]]
 
 
 def exam(con, eid: int) -> dict | None:

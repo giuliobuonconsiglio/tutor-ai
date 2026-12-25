@@ -105,6 +105,23 @@ def weigh(con, eid: int, on: bool, today: date | None = None) -> dict:
     return dict(r, ripassi_spostati=r["ripassi_spostati"] + n, nuovi_spostati=moved)
 
 
+def set_active(con, eid: int, on: bool, today: date | None = None) -> int | None:
+    """Accende o spegne un esame. Argomenti, date, ripassi e storico restano come sono. Se faceva parte di un piano
+    combinato, gli altri esami si ridistribuiscono: ritorna quante date sono cambiate (None = nessun piano da rifare)."""
+    today = today or date.today()
+    ex = db.exam(con, eid)
+    if ex["options"]["attivo"] == on:
+        return None
+    others = [e for e in multi.active(db.exams(con), today) if e["id"] != eid and e["options"].get("combinato")]
+    opts = dict(ex["options"], attivo=on)
+    if on and opts.get("combinato") and others:           # mentre era spento la divisione può essere cambiata
+        opts["combinato"] = others[0]["options"]["combinato"]
+    db.update_exam(con, eid, options=opts)
+    if not ex["options"].get("combinato") or not others or not ex["exam_date_d"] or ex["exam_date_d"] <= today:
+        return None
+    return adapt(con, others[0]["id"], today, "esame acceso" if on else "esame spento")["nuovi_spostati"]
+
+
 def needs_daily_adapt(con, eid: int, today: date | None = None) -> bool:
     """Vero se ci sono argomenti nuovi rimasti indietro (giorni saltati) e oggi non si è ancora adattato."""
     today = today or date.today()

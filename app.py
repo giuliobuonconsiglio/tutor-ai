@@ -1331,7 +1331,7 @@ def memory_box():
                        "fatti almeno un giorno dopo il precedente.")
         elif not memoria.available():
             st.caption("Il calcolo dei parametri personali non è disponibile su questo computer: restano quelli in uso.")
-        elif (free := memoria.free_from([e["exam_date_d"] for e in db.exams(con)], today())) > today():
+        elif (free := memoria.free_from([e["exam_date_d"] for e in db.enabled(con)], today())) > today():
             st.caption(f"I ripassi sono abbastanza ({n}), ma hai un esame vicino: per non cambiarti il ritmo adesso, "
                        f"il calcolo si sblocca il {free.strftime('%d/%m/%Y')}.")
         else:
@@ -2441,12 +2441,35 @@ def exam_labels(exs: list[dict]) -> dict[int, str]:
     return {e["id"]: e["name"] if names.count(e["name"]) == 1 else f"{e['name']} (n. {e['id']})" for e in exs}
 
 
+def exam_switches(exs: list[dict], lab: dict[int, str]):
+    """Un interruttore per esame. Spento resta salvato, ma esce da menu, piani, carichi e statistiche."""
+    def switch(eid):
+        on = st.session_state[f"ex_on{eid}"]
+        n = adapt.set_active(con, eid, on, today())
+        st.session_state["last_done"] = (f"{lab[eid]}: " + ("esame attivato, con tutto quello che avevi già fatto." if on else
+                                         "esame disattivato. Argomenti e progressi restano salvati.")
+                                         + (f" Piano degli altri esami ricalcolato: {n} date cambiate." if n else ""))
+    with st.container(border=True, key="vetro_esami"):
+        for e in exs:
+            st.session_state[f"ex_on{e['id']}"] = e["options"]["attivo"]
+            with st.container(horizontal=True, vertical_alignment="center", key=f"esame_{'on' if e['options']['attivo'] else 'off'}_{e['id']}"):
+                when = f"{e['exam_date_d'].strftime('%d/%m/%Y')} · {countdown(e)}" if e["exam_date"] else "Senza data"
+                st.markdown(f"**{lab[e['id']]}**  \n:gray[{when if e['options']['attivo'] else 'Disattivato'}]", width="stretch")
+                st.toggle(f"Attiva {lab[e['id']]}", key=f"ex_on{e['id']}", label_visibility="collapsed", on_change=switch, args=(e["id"],))
+    st.caption("Un esame disattivato sparisce dal menu e non conta più in piani, carichi, ripassi e statistiche. Quando lo riattivi ritrovi tutto.")
+
+
 def page_all():
     head("Tutti gli esami")
     if msg := st.session_state.pop("last_done", None):
         st.success(msg)
-    everyone = db.exams(con)
-    lab = exam_labels(everyone)
+    saved = db.exams(con)
+    lab = exam_labels(saved)
+    exam_switches(saved, lab)
+    everyone = [e for e in saved if e["options"]["attivo"]]
+    if not everyone:
+        st.info("Nessun esame attivo: accendine uno per ricominciare a studiare.")
+        return
     act = [e["id"] for e in multi.active(everyone, today())]
     pick = st.multiselect("Esami da considerare", [e["id"] for e in everyone], default=act or [e["id"] for e in everyone],
                           format_func=lab.get)
@@ -3635,7 +3658,8 @@ read_save()
 if "goto" in st.session_state:
     st.session_state["page"] = st.session_state.pop("goto")
 
-exs = db.exams(con)
+saved_exams = db.exams(con)
+exs = [e for e in saved_exams if e["options"]["attivo"]]
 with st.sidebar:
     ex = None
     if exs:
@@ -3654,9 +3678,11 @@ with st.sidebar:
         st.caption(countdown(ex))
         if len(multi.active(exs, today())) > 1 and not multi.combined(con, today()):
             st.caption("Più esami in arrivo: vedi «Tutti gli esami».")
-    pages = (list(EXAM_PAGES) if ex else []) + list(OTHER_PAGES)
+    if off := len(saved_exams) - len(exs):
+        st.caption("1 esame disattivato: lo riattivi in «Tutti gli esami»." if off == 1 else f"{off} esami disattivati: li riattivi in «Tutti gli esami».")
+    pages = (list(EXAM_PAGES) if ex else ["Tutti gli esami"] if saved_exams else []) + list(OTHER_PAGES)      # tutti spenti: da lì si riaccendono
     if st.session_state.get("page") not in pages:
-        st.session_state["page"] = pages[0] if ex or deepseek.setting("guida_fatta") else "Guida iniziale"
+        st.session_state["page"] = pages[0] if saved_exams or deepseek.setting("guida_fatta") else "Guida iniziale"
     page = st.session_state["page"]
     if ex:
         mistakes.collect(con, ex["id"])         # prima di contarli, altrimenti il numero arriva in ritardo

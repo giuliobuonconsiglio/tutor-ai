@@ -59,7 +59,7 @@ def _simulate(ex: dict, chs: list[dict], dates: dict[int, date], today: date, lo
     rows = simulate.run(cards, today, (exam - today).days + 1, o, 0, int(o["max_ripassi_al_giorno"]), float(o["ritenzione_desiderata"]),
                         int(o["intervallo_massimo"]), runs=runs, seed=seed, first_probs=fp, recall_probs=rp, exam=exam, recall=recall)
     worst = max(rows, key=lambda r: r["minuti"])
-    return {"ricordo": recall, "ripassi": sum(r["ripassi"] for r in rows), "minuti": sum(r["minuti"] for r in rows),
+    return {"ricordo": recall, "giorni": rows, "ripassi": sum(r["ripassi"] for r in rows), "minuti": sum(r["minuti"] for r in rows),
             "picco": worst["minuti"], "picco_giorno": worst["giorno"], "picco_pagine": worst["p_nuove"] + worst["p_ripasso"]}
 
 

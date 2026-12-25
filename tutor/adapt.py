@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from . import agenda, db, multi, planner, srs
+from . import agenda, db, multi, planner, ritmo, srs
 
 
 def adapt(con, eid: int, today: date | None = None, reason: str = "") -> dict:
@@ -103,6 +103,38 @@ def weigh(con, eid: int, on: bool, today: date | None = None) -> dict:
     was = {c["id"]: c["planned_date"] for c in chs}
     moved = sum(c["due"] is None and c["planned_date"] != was[c["id"]] for c in db.chapters(con, eid))
     return dict(r, ripassi_spostati=r["ripassi_spostati"] + n, nuovi_spostati=moved)
+
+
+def _frame(ex: dict) -> list:
+    """Ciò che decide le date oltre al ritmo: se cambia, quelle di prima non valgono più."""
+    o = ex["options"]
+    return [ex["exam_date"], *(o.get(k) for k in ("livelli_settimana", "fattore_ridotto", "giorni_speciali", "ordine_sbobine", "priorita_nel_piano"))]
+
+
+def set_pace(con, eid: int, pace: dict, today: date | None = None) -> dict:
+    """Cambia ore al giorno, argomenti al giorno o carico equilibrato, e tiene da parte il piano di prima (undo_pace)."""
+    ex = db.exam(con, eid)
+    before = {"opzioni": ritmo.pace(ex["options"]), "contesto": _frame(ex),
+              "date": {str(c["id"]): c["planned_date"] for c in db.chapters(con, eid) if c["due"] is None}}
+    db.update_exam(con, eid, options=dict(ex["options"], **pace, ritmo_prima=before))
+    return adapt(con, eid, today, "ritmo di studio")
+
+
+def undo_pace(con, eid: int, today: date | None = None) -> bool:
+    """Rimette il ritmo e le date di prima dell'ultimo set_pace. Falso se non c'è niente da rimettere."""
+    ex = db.exam(con, eid)
+    opts = dict(ex["options"])
+    old = opts.pop("ritmo_prima", None)
+    if not old:
+        return False
+    db.update_exam(con, eid, options=opts | old["opzioni"])
+    if old["contesto"] != _frame(ex):
+        adapt(con, eid, today, "ritmo di prima")
+        return True
+    for c in db.chapters(con, eid):
+        if c["due"] is None and str(c["id"]) in old["date"]:
+            db.update_chapter(con, c["id"], planned_date=old["date"][str(c["id"])])
+    return True
 
 
 def set_active(con, eid: int, on: bool, today: date | None = None) -> int | None:

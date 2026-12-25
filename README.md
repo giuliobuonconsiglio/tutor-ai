@@ -225,7 +225,7 @@ le cambiano né DeepSeek quando rigenera il piano né le domande d'esame. Di nor
 
 Spegnendola tornano l'ordine e il ritmo di prima.
 
-**Conviene?** → *Confronta* simula l'esame tre volte (senza farle contare, con le predefinite, con le tue) e non cambia nulla.
+**Confronta i piani** → *Priorità* → *Confronta* simula l'esame tre volte (senza farle contare, con le predefinite, con le tue) e non cambia nulla.
 Mostra tempo, pagine e giorno più pesante, ricordo per livello di priorità e quante domande sapresti, anche se resti
 indietro. Le tue priorità non sono giudicate solo con le tue priorità: si guarda anche cosa succede se hai torto e, con almeno
 20 domande vere in *Domande d'esame*, decidono quelle. Sotto una domanda su 100 l'app dice che la differenza non conta.
@@ -235,8 +235,19 @@ indietro. Le tue priorità non sono giudicate solo con le tue priorità: si guar
 Il piano parte da **quanti argomenti nuovi vuoi fare al giorno** (in 🏁 Nuovo esame e in ⚙️ Opzioni). L'app ti
 dice subito se con quel ritmo finisci le prime ripetizioni in tempo e, se no, quanti argomenti al giorno servono.
 I cursori dei giorni della settimana regolano il **carico di ripetizioni** (nuovi e ripassi): un giorno ridotto
-ne ha una frazione, un giorno di riposo nessuno. Il tempo di studio resta in ⚙️ Opzioni → *Tempo di studio
-(facoltativo)*: serve per le stime e, se attivi "Il piano rispetta anche il tempo", anche per il piano.
+ne ha una frazione, un giorno di riposo nessuno.
+
+### Tempo di studio al giorno e «Carico equilibrato»
+
+Le **ore di studio in un giorno normale** si scelgono in 🏁 Nuovo esame e si cambiano quando vuoi in 🗓️ Piano → *Tempo di studio al
+giorno* (o in ⚙️ Opzioni). Da sole servono per le stime. Con **Carico equilibrato** il piano le rispetta: guarda quanto sono lunghi i
+capitoli e non solo quanti sono, così le ore si somigliano da un giorno all'altro. L'app dice se le ore bastano e, se no, quante ne servono.
+**Torna al piano di prima** annulla l'ultimo cambio.
+
+🗓️ Piano → **Confronta i piani** simula fino all'esame il piano di adesso e il carico equilibrato a diverse ore al giorno (anche a quelle
+che scrivi tu): ore e pagine medie, giorno più pesante, ultimo argomento nuovo, ricordo stimato. Consiglia il piano con il giorno più
+pesante più leggero, tra quelli che finiscono in tempo e cedono al massimo 2 punti di ricordo, e con **Usa questo piano** lo applichi.
+Nella stessa sezione, sotto *Priorità*, c'è il confronto sulle priorità.
 
 ## Info argomento (come "Info carta" di Anki)
 

@@ -188,9 +188,9 @@ DEFAULT_OPTIONS = {
     "fuzz": True,
     "valutazione_automatica": False,  # applica subito il tasto suggerito
     "nascondi_sbobina_nei_ripassi": True,
-    "indicazioni_piano": "",
+    "indicazioni_piano": "",       # istruzioni personali aggiunte al prompt quando DeepSeek crea il piano
     "priorita_nel_piano": False,   # se vero le priorità decidono ordine dei nuovi e frequenza dei ripassi (adapt.weigh)
-    "limita_per_tempo": False,     # se vero il piano rispetta anche i minuti al giorno (altrimenti solo il numero di argomenti)       # istruzioni personali aggiunte al prompt quando DeepSeek crea il piano
+    "limita_per_tempo": False,     # se vero il piano rispetta anche i minuti al giorno (altrimenti solo il numero di argomenti): «Carico equilibrato»
 }
 
 
@@ -293,8 +293,8 @@ def clear_plan(con, eid: int, reset_progress: bool = False):
     """Cancella il piano di studio (date, priorità, note). Con reset_progress azzera anche i ripassi
     e lo storico delle ripetizioni, lasciando solo gli argomenti."""
     con.execute("UPDATE exams SET plan_json=NULL WHERE id=?", (eid,))
-    if (ex := exam(con, eid)) and ex["options"].get("combinato"):      # esce dal piano combinato
-        update_exam(con, eid, options=dict(ex["options"], combinato=None))
+    if (ex := exam(con, eid)) and (ex["options"].get("combinato") or ex["options"].get("ritmo_prima")):      # esce dal piano combinato
+        update_exam(con, eid, options=dict(ex["options"], combinato=None, ritmo_prima=None))
     con.execute("UPDATE chapters SET planned_date=NULL, priority='media', priority_set=0, priority_auto=NULL, note='' WHERE exam_id=?", (eid,))
     if reset_progress:
         con.execute("UPDATE chapters SET card_json=NULL, due=NULL, reps=0, lapses=0, last_review=NULL, "

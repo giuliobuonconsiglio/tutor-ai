@@ -2092,3 +2092,72 @@ def test_exam_switched_off_leaves_the_combined_plan(tmp_path):
     adapt.set_active(con, a, True, today)
     assert len(multi.combined(con, today)) == 2
     assert db.chapters(con, a) == before and db.chapters(con, b) == other
+
+
+def _long_and_short(con, today, opts=None):
+    """Un esame con capitoli di lunghezza molto diversa: quelli lunghi vicini tra loro."""
+    eid = db.add_exam(con, "Neuro", today + timedelta(days=33), "clinico", dict({"nuovi_al_giorno": 2, "max_ripassi_al_giorno": 200}, **(opts or {})))
+    for i in range(30):
+        db.add_chapter(con, eid, f"Neuro {i}", "parola " * (9000 if 8 <= i < 12 else 1500), i)
+    return eid
+
+
+def test_pace_compare_prefers_the_even_plan_and_changes_nothing(tmp_path):
+    from tutor import adapt, ritmo
+    con, t = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    eid = _long_and_short(con, t)
+    adapt.adapt(con, eid, t)
+    before, opts = db.chapters(con, eid), db.exam(con, eid)["options"]
+    res = ritmo.compare(con, eid, t, extra=60, runs=3)
+    assert db.chapters(con, eid) == before and db.exam(con, eid)["options"] == opts
+    plans, top = res["piani"], res["conviene"]
+    assert top not in (None, ritmo.NOW) and plans[top]["in_tempo"] and plans[top]["picco"] < plans[ritmo.NOW]["picco"]
+    assert not plans["m60"]["in_tempo"] and plans["m60"]["fuori"] > 0           # un'ora al giorno non basta, e si vede
+    assert plans[ritmo.NOW]["fine"].isoformat() == max(c["planned_date"] for c in before)
+
+
+def test_pace_compare_uses_the_dates_you_moved(tmp_path):
+    from tutor import adapt, ritmo
+    con, t = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    eid = _long_and_short(con, t)
+    adapt.adapt(con, eid, t)
+    db.update_chapter(con, db.chapters(con, eid)[-1]["id"], planned_date="2027-01-25")
+    assert ritmo.compare(con, eid, t, runs=2)["piani"][ritmo.NOW]["fine"] == date(2027, 1, 25)
+
+
+def test_pace_applied_matches_the_comparison_and_can_be_undone(tmp_path):
+    from tutor import adapt, ritmo
+    con, t = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    eid = _long_and_short(con, t)
+    adapt.adapt(con, eid, t)
+    db.update_chapter(con, db.chapters(con, eid)[-1]["id"], planned_date="2027-01-25")
+    before, pace = db.chapters(con, eid), ritmo.pace(db.exam(con, eid)["options"])
+    p = ritmo.compare(con, eid, t, runs=2)
+    p = p["piani"][p["conviene"]]
+    adapt.set_pace(con, eid, p["opzioni"], t)
+    assert max(c["planned_date"] for c in db.chapters(con, eid)) == p["fine"].isoformat()
+    assert ritmo.compare(con, eid, t, runs=2)["conviene"] == ritmo.NOW          # già in uso: non ne propone un altro
+    assert adapt.undo_pace(con, eid, t) and db.chapters(con, eid) == before
+    assert ritmo.pace(db.exam(con, eid)["options"]) == pace and not adapt.undo_pace(con, eid, t)
+
+
+def test_undo_pace_respects_a_calendar_changed_meanwhile(tmp_path):
+    from tutor import adapt
+    con, t = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    eid = _long_and_short(con, t)
+    adapt.adapt(con, eid, t)
+    adapt.set_pace(con, eid, {"nuovi_al_giorno": 5, "minuti_al_giorno": 600, "limita_per_tempo": True}, t)
+    db.update_exam(con, eid, options=dict(db.exam(con, eid)["options"], giorni_speciali={"2026-12-28": "riposo"}))
+    adapt.undo_pace(con, eid, t)
+    assert "2026-12-28" not in {c["planned_date"] for c in db.chapters(con, eid)}
+
+
+def test_minutes_needed_is_enough_and_not_more(tmp_path):
+    from tutor import ritmo
+    con, t = db.connect(tmp_path / "t.db"), date(2026, 12, 25)
+    ex = db.exam(con, _long_and_short(con, t))
+    o, exam = ex["options"], ex["exam_date_d"]
+    ts = ritmo.topics_of(db.chapters(con, ex["id"]), o)
+    m = ritmo.minutes_needed(ts, t, exam, o)
+    ok = lambda x: ritmo.spread(ts, t, exam, dict(o, **ritmo.balanced(x, len(ts), t, exam, o)))["in_tempo"]  # noqa: E731
+    assert ok(m) and not ok(m - 30)

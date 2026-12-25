@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, confronto, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro, checkpoint
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, confronto, ritmo, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro, checkpoint
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -360,12 +360,15 @@ def quick_count(name: str, data: bytes) -> int:
         return 0
 
 
-def pace_feedback(n: int, exam_date: date, opts: dict, estimated: bool = False, pages: float | None = None):
+def pace_feedback(n: int, exam_date: date, opts: dict, estimated: bool = False, pages: float | None = None,
+                  topics: list[dict] | None = None):
     """Dice se il ritmo scelto basta per arrivare preparati all'esame."""
     nuovi = opts.get("nuovi_al_giorno", 2)
     fin = planner.finish_date(n, today(), exam_date, opts)
     dl = planner.intro_deadline(today(), exam_date)
     sug = planner.suggest_new_per_day(n, today(), exam_date, opts)
+    if opts.get("limita_per_tempo") and topics:
+        return time_feedback(topics, exam_date, opts, pages)
     head = f"{'Argomenti stimati dai titoli' if estimated else 'Capitoli'}: **{n}**"
     if pages:
         head += f" · **{pages:.0f} pagine**, in media {pages / n * nuovi:.0f} pagine nuove al giorno"
@@ -382,8 +385,50 @@ def pace_feedback(n: int, exam_date: date, opts: dict, estimated: bool = False, 
                  "(o meno giorni di riposo).")
 
 
+def fmt_hours(minutes: float) -> str:
+    return f"{planner.fmt_num(minutes / 60)} {'ora' if round(minutes / 60, 1) == 1 else 'ore'}"
+
+
+def pages_a_day(pages: float | None, end: date, opts: dict) -> str:
+    n = len(agenda.study_days(today(), end, opts))
+    return f" · **{pages:.0f} pagine**, in media {planner.fmt_num(pages / n)} nuove al giorno" if pages and n else ""
+
+
+def time_feedback(topics: list[dict], exam_date: date, opts: dict, pages: float | None = None):
+    """Come pace_feedback, con il carico equilibrato: conta il tempo, non solo il numero di capitoli."""
+    r = ritmo.spread(topics, today(), exam_date, opts)
+    hours = fmt_hours(opts["minuti_al_giorno"])
+    size = pages_a_day(pages, r["fine"], opts) if not r["fuori"] else f" · **{pages:.0f} pagine**" if pages else ""
+    text = f"Capitoli: **{len(topics)}**{size}. "
+    if r["in_tempo"]:
+        rest = len(agenda.study_days(r["fine"] + timedelta(days=1), exam_date - timedelta(days=1), opts))
+        st.success(text + f"Con {hours} in un giorno normale finisci gli argomenti nuovi il **{r['fine'].strftime('%d/%m')}** e "
+                   f"restano {rest} giorni di studio solo per i ripassi.")
+        return
+    more = ritmo.balanced(opts["minuti_al_giorno"], len(topics), today(), exam_date, opts)
+    need = ritmo.minutes_needed(topics, today(), exam_date, opts)
+    if more["nuovi_al_giorno"] > opts["nuovi_al_giorno"] and ritmo.spread(topics, today(), exam_date, dict(opts, **more))["in_tempo"]:
+        tip = f"Le ore bastano: porta gli argomenti nuovi al giorno a **{more['nuovi_al_giorno']}**."
+    elif need:
+        n = ritmo.balanced(need, len(topics), today(), exam_date, opts)["nuovi_al_giorno"]
+        tip = f"Servono circa **{fmt_hours(need)}**" + (f" e fino a {n} argomenti nuovi al giorno." if n > opts["nuovi_al_giorno"] else ".")
+    else:
+        tip = "Non bastano neanche 14 ore: togli dei giorni di riposo o riduci il programma."
+    if r["fuori"]:
+        st.error(text + f"Con {hours} in un giorno normale non ci sta tutto: {r['fuori']} capitoli si ammassano nell'ultimo giorno. " + tip)
+    else:
+        st.warning(text + f"Con {hours} in un giorno normale finiresti gli argomenti nuovi il {r['fine'].strftime('%d/%m')}, troppo a "
+                   f"ridosso dell'esame (consigliato entro il {planner.last_new_day(today(), exam_date).strftime('%d/%m')}). " + tip)
+
+
+HOURS_HELP = "Studio e ripassi insieme. I giorni ridotti ne hanno una parte, quelli di riposo nessuna."
+EVEN = "Carico equilibrato"
+EVEN_HELP = ("Il piano guarda quanto sono lunghi i capitoli e non solo quanti sono, così le ore si somigliano da un giorno all'altro. "
+             "Circa metà del tempo va agli argomenti nuovi, il resto ai ripassi. Il numero di argomenti nuovi al giorno diventa un massimo.")
+
+
 # ======================================================================== pagine
-NW_KEYS = ["nw_name", "nw_date", "nw_profile", "nw_nuovi", "nw_maxrev", "nw_f", "nw_hol", "nw_pasted", "nw_use_ai",
+NW_KEYS = ["nw_name", "nw_date", "nw_profile", "nw_nuovi", "nw_maxrev", "nw_ore", "nw_eq", "nw_f", "nw_hol", "nw_pasted", "nw_use_ai",
            "nw_guide", "nw_ref", "nw_ix_hints", "nw_seq"] + [f"nw{i}" for i in range(7)]
 NW_STATE = ["nw_overrides", "nw_files", "nw_up", "nw_index", "nw_index_sig", "nw_index_mode", "nw_index_err", "nw_ix_v", "nw_pages", "nw_ref_sig", "nw_segs", "nw_notes"]
 
@@ -591,6 +636,7 @@ def page_new_exam():
     for k, v in {"nw_name": "", "nw_date": today() + timedelta(days=45), "nw_profile": list(PROFILES)[-1],
                  "nw_nuovi": int(db.DEFAULT_OPTIONS["nuovi_al_giorno"]),
                  "nw_maxrev": int(db.DEFAULT_OPTIONS["max_ripassi_al_giorno"]),
+                 "nw_ore": db.DEFAULT_OPTIONS["minuti_al_giorno"] / 60, "nw_eq": False,
                  "nw_f": float(db.DEFAULT_OPTIONS.get("fattore_ridotto", 0.5)), "nw_hol": True, "nw_pasted": "",
                  "nw_use_ai": has_key(), "nw_guide": "", "nw_ref": "", "nw_ix_hints": "", "nw_seq": True}.items():
         ss.setdefault(k, v)
@@ -607,7 +653,11 @@ def page_new_exam():
                             help="Quanti capitoli nuovi studi e ripeti per la prima volta in un giorno normale. "
                                  "È la scelta principale: il piano parte da qui. Sotto vedi se basta per arrivare preparato.")
     maxrev = c2.number_input("Ripassi massimi al giorno", 1, 200, key="nw_maxrev")
-    st.caption("Il tempo di studio al giorno resta impostabile (facoltativo) in «Opzioni».")
+    c1, c2 = st.columns(2, vertical_alignment="bottom")
+    ore = c1.number_input("Ore di studio in un giorno normale", 0.5, 15.0, step=0.5, format="%g", key="nw_ore", help=HOURS_HELP)
+    even = c2.toggle(EVEN, key="nw_eq", help=EVEN_HELP)
+    st.caption("Il piano rispetta le ore che hai scelto: sotto, dopo l'indice, vedi se bastano." if even else
+               f"Spento: le ore servono solo per le stime e il piano conta i capitoli. Con «{EVEN}» il piano le rispetta.")
     st.subheader("Carico di ripetizioni per giorno della settimana")
     st.caption("Come gli *Easy Days* di Anki: sposta il cursore per decidere quanto carico di ripetizioni "
                "(nuovi e ripassi) vuoi in ogni giorno.")
@@ -629,7 +679,7 @@ def page_new_exam():
     st.caption(f"Giorni di studio fino all'esame: **{len(days)}** su {(exam_date - today()).days}. "
                "Potrai cambiare tutto anche dopo in «Opzioni»: il piano si riadatta da solo.")
     cal_opts = {"livelli_settimana": levels, "fattore_ridotto": fattore, "nuovi_al_giorno": nuovi,
-                "giorni_speciali": {**{d: "riposo" for d in hol}, **ov}}
+                "minuti_al_giorno": round(ore * 60), "limita_per_tempo": even, "giorni_speciali": {**{d: "riposo" for d in hol}, **ov}}
     kept = ss.setdefault("nw_files", {})   # i file caricati restano qui anche cambiando pagina
     up = st.file_uploader(f"Sbobine ({', '.join('.' + t for t in text_extract.file_types())}) — anche più file", type=text_extract.file_types(),
                           accept_multiple_files=True, key=f"nw_up_{ss.setdefault('nw_up', 0)}")
@@ -725,7 +775,8 @@ def page_new_exam():
         index = planner.assign_pages(ss["nw_index"], ss.get("nw_pages", {}))
         chosen = [c for c in index if c.get("incl", True)]
         if chosen:
-            pace_feedback(len(chosen), exam_date, cal_opts, pages=sum(c.get("pagine") or 0 for c in chosen) or None)
+            pace_feedback(len(chosen), exam_date, cal_opts, pages=sum(c.get("pagine") or 0 for c in chosen) or None,
+                          topics=[{"id": i, "minuti": planner.est_minutes(c["testo"])} for i, c in enumerate(chosen)])
     else:
         chosen = []
 
@@ -741,6 +792,7 @@ def page_new_exam():
         topics = [(chapter_title(c), c["testo"]) for c in chosen]
         special = {**{d: "riposo" for d in hol}, **{d: v for d, v in ov.items() if today().isoformat() <= d < exam_date.isoformat()}}
         opts = {**db.DEFAULT_OPTIONS, "nuovi_al_giorno": int(nuovi), "max_ripassi_al_giorno": int(maxrev), "livelli_settimana": levels,
+                "minuti_al_giorno": round(ore * 60), "limita_per_tempo": bool(even),
                 "fattore_ridotto": fattore, "giorni_speciali": dict(sorted(special.items())),
                 "indicazioni_piano": guide.strip(), "indice_riferimento": ss.get("nw_ref", "").strip(),
                 "indicazioni_indice": ss.get("nw_ix_hints", "").strip(), "ordine_sbobine": bool(ss.get("nw_seq", True))}
@@ -790,6 +842,7 @@ def build_plan(eid: int, use_ai: bool):
         if a.get("predefinita"):       # hai scelto tu la priorità: quella proposta serve solo per il confronto
             db.update_chapter(con, a["id"], priority_auto=a["predefinita"])
     opts = dict(ex["options"], ultimo_adattamento=today().isoformat())
+    opts.pop("ritmo_prima", None)
     opts.pop("date_prima", None)       # le date di prima del peso delle priorità non valgono più
     db.update_exam(con, eid, plan=plan, options=opts)
     if opts.get("combinato"):          # le date restano quelle del piano combinato, in accordo con gli altri esami
@@ -981,12 +1034,11 @@ def page_plan(ex):
         n_new = sum(1 for c in chs if c["due"] is None and not c["suspended"])
         if ex["options"].get("combinato") and multi.combined(con, today()):
             st.info("Le date seguono il **piano combinato** con gli altri esami: il ritmo si regola in «Tutti gli esami».")
-        elif n_new and ex["exam_date_d"]:
-            pace_feedback(n_new, ex["exam_date_d"], ex["options"],
-                          pages=sum(planner.page_count(c) for c in chs if c["due"] is None and not c["suspended"]))
+        elif n_new and ex["exam_date_d"] and ex["exam_date_d"] > today():
+            pace_editor(ex, chs)
     cnt = asked.counts(con, ex["id"])
     priority_editor(ex, chs, cnt)
-    priority_compare(ex, chs)
+    plan_compare(ex, chs)
     st.subheader("Argomenti")
     df = pd.DataFrame([{"id": c["id"], "Argomento": c["title"], "Pagine": c.get("pages"),
                         **({"Chiesto": cnt.get(c["id"], 0)} if cnt else {}),
@@ -1012,6 +1064,119 @@ def page_plan(ex):
         st.rerun()
     plan_hints_editor(ex)
     plan_management(ex)
+
+
+def pace_editor(ex: dict, chs: list[dict]):
+    """Ore al giorno, argomenti al giorno e carico equilibrato, con l'effetto sul piano prima di applicarli."""
+    ss, eid, now = st.session_state, ex["id"], ritmo.pace(ex["options"])
+    st.subheader("Tempo di studio al giorno")
+    with st.container(border=True, key="vetro_ritmo"):
+        k = f"{eid}_{'_'.join(str(v) for v in now.values())}"        # se le opzioni cambiano altrove i campi ripartono da quelle
+        c1, c2, c3 = st.columns([1, 1, 1.1], vertical_alignment="bottom")
+        h = c1.number_input("Ore in un giorno normale", 0.25, 15.0, now["minuti_al_giorno"] / 60, 0.5, format="%.4g", key=f"rt_h{k}", help=HOURS_HELP)
+        n = c2.number_input("Argomenti nuovi al giorno", 1, 50, int(now["nuovi_al_giorno"]), key=f"rt_n{k}")
+        even = c3.toggle(EVEN, bool(now["limita_per_tempo"]), key=f"rt_e{k}", help=EVEN_HELP)
+        new = {"nuovi_al_giorno": int(n), "minuti_al_giorno": round(h * 60), "limita_per_tempo": even}
+        opts = dict(ex["options"], **new)
+        topics = ritmo.topics_of(chs, opts)
+        pace_feedback(len(topics), ex["exam_date_d"], opts, topics=topics,
+                      pages=sum(planner.page_count(c) for c in chs if c["due"] is None and not c["suspended"]))
+        if not even:
+            st.caption(f"Ora il piano conta i capitoli e non guarda le ore. Accendi «{EVEN}» per fargliele rispettare.")
+        a, b = st.columns(2)
+        if a.button("Aggiorna il piano", type="primary", disabled=new == now, key="rt_go", width="stretch"):
+            ss["last_done"] = "Tempo di studio aggiornato." + moved_text(adapt.set_pace(con, eid, new, today()))
+            st.rerun()
+        if ex["options"].get("ritmo_prima") and b.button("Torna al piano di prima", icon=":material/undo:", key="rt_undo", width="stretch"):
+            adapt.undo_pace(con, eid, today())
+            ss["last_done"] = "Rimessi il ritmo e le date di prima."
+            st.rerun()
+
+
+def plan_compare(ex: dict, chs: list[dict]):
+    """I confronti tra piani, tutti qui: quante ore al giorno, e se far contare le priorità."""
+    if not chs or not ex["exam_date_d"] or ex["exam_date_d"] <= today():
+        return
+    st.subheader("Confronta i piani")
+    kinds = ["Tempo al giorno", "Priorità"]
+    if ex["options"].get("combinato") and multi.combined(con, today()) or not any(c["due"] is None and not c["suspended"] for c in chs):
+        kinds = kinds[1:]                  # il tempo si regola in «Tutti gli esami», oppure non c'è più niente da distribuire
+    kind = st.segmented_control("Confronto", kinds, default=kinds[0], key=f"cfr{ex['id']}_{len(kinds)}", required=True,
+                                label_visibility="collapsed") if len(kinds) > 1 else kinds[0]
+    if kind == "Priorità":
+        priority_compare(ex, chs)
+    else:
+        pace_compare(ex, chs)
+
+
+def pace_compare(ex: dict, chs: list[dict]):
+    """Il piano di adesso e il carico equilibrato a diverse ore al giorno: quale conviene, i numeri e il pulsante per usarlo."""
+    ss, eid = st.session_state, ex["id"]
+    sig = json.dumps([today().isoformat(), ex["exam_date"], ex["options"],
+                      [[c["id"], c["priority"], c["planned_date"], c["due"], c["suspended"]] for c in chs]], default=str, sort_keys=True)
+    with st.container(border=True, key="vetro_confronto_ritmo"):
+        a, b, c = st.columns([2.4, 1.1, 1], vertical_alignment="bottom")
+        a.markdown(f"**Quante ore al giorno?**  \n:small[Simula fino all'esame il piano di adesso e «{EVEN}» a diverse ore al giorno. Non cambia nulla.]")
+        mine = b.number_input("Prova anche con (ore)", 0.5, 15.0, None, 0.5, format="%g", key=f"rc_h{eid}", placeholder="facoltativo")
+        if c.button("Confronta", icon=":material/balance:", width="stretch", key=f"rc_go{eid}"):
+            with st.spinner("Simulo i piani fino all'esame…"):
+                ss[f"rc{eid}"] = (sig, ritmo.compare(con, eid, today(), round(mine * 60) if mine else None))
+        old, res = ss.get(f"rc{eid}", (None, None))
+        if not res:
+            return
+        if old != sig:
+            st.caption("Hai cambiato qualcosa dopo l'ultimo confronto: premi «Confronta» per aggiornarlo.")
+            return
+        plans, top = res["piani"], res["conviene"]
+        now = plans[ritmo.NOW]
+        day = lambda d: d.strftime("%d/%m") if d else "—"  # noqa: E731
+        label = {k: "Piano di adesso" if k == ritmo.NOW else f"{EVEN}, {fmt_hours(p['opzioni']['minuti_al_giorno'])}" for k, p in plans.items()}
+        if top is None:
+            st.markdown(":material/cancel: **Nessuno di questi piani finisce in tempo**  \nNeanche con 14 ore al giorno restano giorni per i soli "
+                        "ripassi: togli dei giorni di riposo o riduci il programma.")
+        elif top == ritmo.NOW:
+            st.markdown(":material/check_circle: **Conviene tenere il piano di adesso**  \nGli altri non alleggeriscono in modo utile il giorno più "
+                        f"pesante ({fmt_min(now['picco'])}).")
+        else:
+            p = plans[top]
+            late = (f" Finisci gli argomenti nuovi il {day(p['fine'])}" + (f" invece del {day(now['fine'])}." if p["fine"] != now["fine"] else ", come adesso."))
+            st.markdown(f":material/check_circle: **Conviene {label[top]}**  \nIl giorno più pesante passa da {fmt_min(now['picco'])} a "
+                        f"{fmt_min(p['picco'])}.{late} Ricordo stimato all'esame: {p['sa'] * 100:.0f}% ({now['sa'] * 100:.0f}% con il piano di adesso).")
+        table = {label[k] + (" ⭐" if k == top else ""): {
+            "In media al giorno": f"{fmt_min(p['media'])}, {planner.fmt_num(p['pagine_medie'])} pag.",
+            "Giorno più pesante": f"{day(p['picco_giorno'])}: {fmt_min(p['picco'])}, {planner.fmt_num(p['picco_pagine'])} pag.",
+            "Ultimo argomento nuovo": day(p["fine"]) + (f" ({p['fuori']} non ci stanno)" if p["fuori"] else "" if p["in_tempo"] else " (tardi)"),
+            "Tempo totale": f"{p['minuti'] / 60:.0f} ore",
+            "Ricordo all'esame": f"{p['sa'] * 100:.0f}%"} for k, p in plans.items()}
+        st.table(pd.DataFrame(table))
+        others = [k for k in plans if k != ritmo.NOW]
+        if others:
+            pick = st.selectbox("Guarda giorno per giorno", others, index=others.index(top) if top in others else 0, format_func=label.get,
+                                key=f"rc_pick{eid}_{hashlib.sha1((sig + str(others)).encode()).hexdigest()[:8]}")
+            pace_chart([{"label": label[k], "rows": plans[k]["giorni"]} for k in (ritmo.NOW, pick)], f"rc_how{eid}")
+            p = plans[pick]["opzioni"]
+            if st.button("Usa questo piano", type="primary", icon=":material/check_circle:", key=f"rc_use{eid}",
+                         help="Sposta le date degli argomenti mai studiati. Ripassi e progressi non cambiano, e puoi tornare al piano di prima."):
+                ss["last_done"] = (f"Ora segui «{label[pick]}», fino a {p['nuovi_al_giorno']} argomenti nuovi al giorno."
+                                   + moved_text(adapt.set_pace(con, eid, p, today())))
+                st.rerun()
+        busy = [e["name"] for e in multi.active(db.enabled(con), today()) if e["id"] != eid
+                and any(c["due"] is None and not c["suspended"] for c in db.chapters(con, e["id"]))]
+        st.caption("Le ore sono quelle di un giorno normale; «in media» comprende anche i giorni ridotti. Sono stime, circa 5 pagine nuove "
+                   "all'ora: servono a confrontare i piani. Il consiglio sceglie il giorno più pesante più leggero, tra i piani che finiscono "
+                   f"in tempo e cedono al massimo {ritmo.LOSS * 100:.0f} punti di ricordo."
+                   + (f" Conta solo questo esame: le ore di {' e '.join(busy)} si aggiungono." if busy else ""))
+
+
+def pace_chart(sims: list[dict], key: str):
+    how = st.radio("Mostra", ["Tempo", "Pagine"], horizontal=True, key=key, label_visibility="collapsed")
+    col, title = {"Tempo": ("ore", "ore al giorno"), "Pagine": ("pagine", "pagine al giorno")}[how]
+    df = pd.concat([pd.DataFrame(s["rows"]).assign(simulazione=s["label"]) for s in sims])
+    df = df.assign(giorno=pd.to_datetime(df["giorno"]), pagine=df["p_nuove"] + df["p_ripasso"], ore=df["minuti"] / 60)
+    titles, hover = simulate.hover_rows([dict(s, label=s["label"].replace(":", "")) for s in sims], today())
+    tip = pd.DataFrame(hover["pagine" if how == "Pagine" else "minuti"])
+    tip.attrs["titoli"] = titles
+    st.altair_chart(sim_chart(df, tip, col, title), width="stretch")
 
 
 PRIORITY_LABEL = {"alta": "Alta", "media": "Media", "bassa": "Bassa"}
@@ -1379,12 +1544,11 @@ def page_options(ex):
             o["fattore_ridotto"] = st.slider("Un giorno ridotto vale (frazione del carico normale)", 0.1, 0.9,
                                              float(o.get("fattore_ridotto", 0.5)), 0.05, format="%.2f")
             st.subheader("Tempo di studio (facoltativo)")
-            c1, c2 = st.columns(2)
-            o["minuti_al_giorno"] = c1.number_input("Minuti di studio in un giorno normale", 15, 900, int(o["minuti_al_giorno"]),
-                                                    step=15, help="Usato per le stime di tempo e, se attivi l'opzione, per il piano.")
-            o["limita_per_tempo"] = c2.checkbox("Il piano rispetta anche il tempo", bool(o.get("limita_per_tempo", False)),
-                                                help="Oltre al numero di argomenti, non supera circa metà dei minuti del giorno "
-                                                     "con gli argomenti nuovi (il resto va ai ripassi).")
+            c1, c2 = st.columns(2, vertical_alignment="bottom")
+            o["minuti_al_giorno"] = round(60 * c1.number_input("Ore di studio in un giorno normale", 0.25, 15.0, int(o["minuti_al_giorno"]) / 60,
+                                                               0.5, format="%.4g", help=HOURS_HELP))
+            o["limita_per_tempo"] = c2.toggle(EVEN, bool(o.get("limita_per_tempo", False)), help=EVEN_HELP)
+            st.caption("In «Piano» vedi subito se le ore bastano e confronti i piani tra loro.")
         with t3:
             st.subheader("Algoritmo FSRS")
             c1, c2 = st.columns(2)

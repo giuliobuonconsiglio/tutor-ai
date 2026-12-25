@@ -883,6 +883,15 @@ def intro_deadline(today: date, exam: date) -> date:
     return max(today, min(today + timedelta(days=round(total * 0.65)), exam - timedelta(days=buffer + 1)))
 
 
+def date_before(exam: date) -> date:
+    return exam - timedelta(days=1)
+
+
+def last_new_day(today: date, exam: date) -> date:
+    """Ultimo giorno accettabile per un argomento nuovo: dopo restano solo ripassi (15% del tempo, almeno 3 giorni)."""
+    return max(today, exam - timedelta(days=max(3, round((exam - today).days * 0.15)) + 1))
+
+
 NEW_SHARE = 0.5  # se si limita anche per tempo: quota dei minuti del giorno dedicata agli argomenti nuovi
 
 

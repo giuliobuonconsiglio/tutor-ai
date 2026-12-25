@@ -88,7 +88,7 @@ def show_result(ev: dict, metrics: dict, annotated: str):
     es = ev.get("esito", {})
     crit = evaluate.profile(RUBRIC, ev.get("profilo", "clinico"))["criteri"]
     c1, c2, c3 = st.columns(3)
-    c1.metric("Voto d'esame", evaluate.voto_str(es) if es else "—", es.get("giudizio", ""), delta_color="off")
+    c1.metric("Voto d'esame", evaluate.voto_str(es) if es else "—", es.get("giudizio", ""), delta_color="off", delta_arrow="off")
     c2.metric("Punteggio griglia", f"{ev['totale']:.0f}/100")
     c3.metric("Fluenza (Whisper)", f"{metrics['fluency_score']:.0f}/100")
     if ev.get("modello_usato"):
@@ -100,12 +100,12 @@ def show_result(ev: dict, metrics: dict, annotated: str):
         st.info(f"**Il commissario:** {ev['giudizio_del_commissario']}")
 
     names = {c["id"]: (c["nome"], c["peso"]) for c in crit}
-    st.dataframe(pd.DataFrame([{
-        "Criterio": names.get(s["criterio_id"], (s["criterio_id"], 0))[0],
-        "Peso": names.get(s["criterio_id"], ("", 0))[1],
-        "Voto": s["punteggio"], "Motivazione": s["motivazione"]} for s in ev["punteggi"]]),
-        hide_index=True, width="stretch",
-        column_config={"Voto": st.column_config.ProgressColumn(min_value=0, max_value=10, format="%d/10")})
+    table = ["| Criterio | Peso | Voto | Motivazione |", "|:--|--:|--:|:--|"]        # non st.dataframe: taglierebbe le motivazioni
+    for s in ev["punteggi"]:
+        name, weight = names.get(s["criterio_id"], (s["criterio_id"], 0))
+        why = " ".join(str(s["motivazione"]).split()).replace("|", "/")
+        table.append(f"| {name} | {weight} | **{s['punteggio']}**/10 | {why} |")
+    st.markdown("\n".join(table))
 
     a, b = st.columns(2, border=True)
     with a:
@@ -814,9 +814,9 @@ def page_today(ex):
         st.info(f":material/partly_cloudy_day: Giorno ridotto: carico di ripetizioni al {f * 100:.0f}% "
                 f"(fino a {max(1, round(int(ex['options']['max_ripassi_al_giorno']) * f))} ripassi).")
     items = q["ripassi"] + q["nuovi"]
-    if not items:
+    if not items and not q.get("riposo"):
         st.success("Hai finito per oggi. Se vuoi, studia in anticipo qui sotto.")
-    else:
+    if items:
         mins = sum(planner.review_minutes(c["text"]) for c in q["ripassi"]) + sum(planner.est_minutes(c["text"]) for c in q["nuovi"])
         load = planner.fmt_page_load(sum(planner.page_count(c) for c in q["nuovi"]), sum(planner.page_count(c) for c in q["ripassi"]))
         with st.container(key="hero"):
@@ -925,9 +925,14 @@ def page_repeat(ex):
     path = save_audio(audio, f"ch{cid}")
     with st.status("Analisi in corso…", expanded=True) as status:
         st.write("Trascrizione con Whisper (la prima volta scarica il modello)…")
-        tr = transcribe(path)
+        try:
+            tr = transcribe(path)
+        except Exception as e:
+            status.update(label="Trascrizione non riuscita", state="error", expanded=True)
+            st.error(f"Non riesco a trascrivere la registrazione: {e}")
+            return
         if not tr.words:
-            status.update(label="Nessun parlato riconosciuto", state="error")
+            status.update(label="Nessun parlato riconosciuto: controlla il microfono e riprova", state="error")
             return
         m = fluency.compute(tr).to_dict()
         ann = fluency.annotate(tr)
@@ -937,8 +942,8 @@ def page_repeat(ex):
             ev = evaluate.evaluate(ch["title"], text, ann, m, ex["profile"], ex["name"], RUBRIC,
                                    notes=rules + asked.notes(asked.listing(con, ex["id"], cid)))
         except Exception as e:
-            status.update(label="Errore nella valutazione", state="error")
-            st.error(str(e))
+            status.update(label="Valutazione non riuscita: puoi premere di nuovo «Analizza la ripetizione»", state="error", expanded=True)
+            st.error(deepseek.explain_error(e))
             st.text_area("Trascrizione", ann, height=200)
             return
         sid = db.add_session(con, cid, path, tr.to_dict(), ann, m, ev)
@@ -1210,7 +1215,7 @@ def page_stats(ex):
     c1.metric("Argomenti studiati", f"{len(studied)}/{len(chs)}")
     c2.metric("Ripetizioni registrate", len(ss))
     voti = [s["voto"] for s in ss if s["voto"] is not None]
-    c3.metric("Voto medio", f"{sum(voti) / len(voti):.1f}/30" if voti else "—")
+    c3.metric("Voto medio", f"{sum(voti) / len(voti):.1f}/30".replace(".", ",") if voti else "—")
     rs = [srs.retrievability(c["card_json"], today(), ex["options"]) for c in studied]
     rs = [r for r in rs if r is not None]
     c4.metric("Ricordo medio stimato oggi", f"{sum(rs) / len(rs) * 100:.0f}%" if rs else "—")
@@ -1220,7 +1225,15 @@ def page_stats(ex):
     df = pd.DataFrame([{"data": pd.to_datetime(s["created_at"]), "Voto /30": s["voto"], "Fluenza /100": s["fluency_local"],
                         "Argomento": s["title"]} for s in ss])
     st.subheader("Andamento dei voti")
-    st.line_chart(df, x="data", y="Voto /30", height=220)
+    import altair as alt
+    first = df["data"].min().normalize()
+    n = (df["data"].max() - first).days
+    days = [first + pd.Timedelta(days=k) for k in range(0, n + 1, n // 8 + 1)]
+    st.altair_chart(alt.Chart(df).mark_line(point=alt.OverlayMarkDef(size=70)).encode(
+        x=alt.X("data:T", title=None, axis=alt.Axis(format="%d/%m", values=[d.isoformat() for d in days]),
+                scale=alt.Scale(domain=[days[0].isoformat(), (days[0] + pd.Timedelta(days=n + 1)).isoformat()])),
+        y=alt.Y("Voto /30:Q", scale=alt.Scale(domain=[0, 30])),
+        tooltip=[alt.Tooltip("data:T", format="%d/%m/%Y"), "Argomento:N", "Voto /30:Q"]).properties(height=220), width="stretch")
     st.subheader("Argomenti più deboli")
     last = df.sort_values("data").groupby("Argomento").tail(1).sort_values("Voto /30").head(10)
     st.dataframe(last[["Argomento", "Voto /30", "Fluenza /100"]], hide_index=True, width="stretch")
@@ -1504,12 +1517,18 @@ def page_tokens():
         cols = st.columns(4)
         for col, (lbl, d) in zip(cols, periods.items()):
             c = d["cost_usd"].dropna().sum()
-            col.metric(lbl, f"{int(d['totale'].sum()):,} token".replace(",", "."), f"≈ ${c:.4f} · {len(d)} chiamate", delta_color="off")
+            n = int(d["totale"].sum())
+            col.metric(f"{lbl} (token)", f"{n / 1e6:.2f} mln".replace(".", ",") if n >= 1e6 else f"{n:,}".replace(",", "."),
+                       f"≈ ${c:.4f} · {len(d)} chiamate", delta_color="off", delta_arrow="off")
         st.subheader("Token al giorno")
         daily = df.groupby("giorno")[["cache_hit_tokens", "cache_miss_tokens", "completion_tokens"]].sum().reset_index()
         daily = daily.rename(columns={"cache_hit_tokens": "input (cache)", "cache_miss_tokens": "input", "completion_tokens": "output"})
         daily["giorno"] = pd.to_datetime(daily["giorno"])
-        st.bar_chart(daily, x="giorno", y=["input", "input (cache)", "output"], height=240)
+        import altair as alt
+        st.altair_chart(alt.Chart(daily.melt("giorno", var_name="tipo", value_name="token")).mark_bar().encode(
+            x=alt.X("yearmonthdate(giorno):O", title=None, axis=alt.Axis(format="%d/%m", labelAngle=0)), y=alt.Y("token:Q", title=None),
+            color=alt.Color("tipo:N", title=None, legend=alt.Legend(orient="top")),
+            tooltip=[alt.Tooltip("giorno:T", format="%d/%m/%Y"), "tipo:N", alt.Tooltip("token:Q", format=",")]).properties(height=240), width="stretch")
         a, b = st.columns(2)
         agg = {"chiamate": ("id", "count"), "token": ("totale", "sum"), "costo $": ("cost_usd", "sum")}
         with a:
@@ -1970,7 +1989,7 @@ def oral_result(ex, o: dict, by: dict):
     topics = o["state"]["argomenti"]
     g = oral.final_grade(o["state"], RUBRIC["voto"])
     c1, c2 = st.columns([1, 2])
-    c1.metric("Voto finale", evaluate.voto_str(g), g["giudizio"], delta_color="off")
+    c1.metric("Voto finale", evaluate.voto_str(g), g["giudizio"], delta_color="off", delta_arrow="off")
     c2.markdown(g["descrizione_fascia"])
     if g["errori_gravi"]:
         st.error(f"Errori gravi: {g['errori_gravi']}. Con un errore grave il voto non supera "
@@ -2415,12 +2434,12 @@ def all_stats(exs: list[dict], lab: dict[int, str]):
         done += [{"giorno": d, "esame": lab[e["id"]], "ripetizioni": n} for d, n in byday.items()]
         table.append({"Esame": lab[e["id"]], "Data": e["exam_date_d"], "Studiati": len(studied), "Capitoli": len(chs),
                       "Pagine": round(sum(c["pages"] or 0 for c in chs)) or None, "Ripetizioni": len(log),
-                      "Voto medio": round(sum(voti) / len(voti), 1) if voti else None,
+                      "Voto medio": f"{sum(voti) / len(voti):.1f}".replace(".", ",") if voti else "—",
                       "Ricordo oggi": f"{sum(rs) / len(rs) * 100:.0f}%" if rs else "—", "Oggi": f"{planner.fmt_num(pn + pr)} pag. · {fmt_min(mins)}" if mins else "—"})
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Argomenti studiati", f"{sum(r['Studiati'] for r in table)}/{sum(r['Capitoli'] for r in table)}")
     c2.metric("Ripetizioni registrate", sum(r["Ripetizioni"] for r in table))
-    c3.metric("Voto medio", f"{sum(voti_all) / len(voti_all):.1f}/30" if voti_all else "—")
+    c3.metric("Voto medio", f"{sum(voti_all) / len(voti_all):.1f}/30".replace(".", ",") if voti_all else "—")
     c4.metric("Ricordo medio oggi", f"{sum(tot_rs) / len(tot_rs) * 100:.0f}%" if tot_rs else "—")
     st.markdown(f"**Oggi in tutto:** {today_rev} ripassi e {today_new} argomenti nuovi, "
                 f"{planner.fmt_page_load(today_pn, today_pr)}, circa {fmt_min(today_min)}.")
@@ -3312,7 +3331,9 @@ with st.sidebar:
     if st.session_state.get("page") not in pages:
         st.session_state["page"] = pages[0] if ex or deepseek.setting("guida_fatta") else "Guida iniziale"
     page = st.session_state["page"]
-    menu(pages, page, {"Errori": len(mistakes.queue(con, ex["id"], today()))} if ex else {})
+    if ex:
+        mistakes.collect(con, ex["id"])         # prima di contarli, altrimenti il numero arriva in ritardo
+    menu(pages, page, {"Errori": len(mistakes.queue(con, ex["id"], today())) + len(mistakes.listing(con, ex["id"], "nuovo"))} if ex else {})
     if page != "Pomodoro" and pomodoro.current():
         pomo_side()
     st.divider()

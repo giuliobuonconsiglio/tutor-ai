@@ -1,9 +1,9 @@
-name: Prova lettore
-# Installa da zero il componente per scansioni, tabelle e PowerPoint e legge file di esempio. Non pubblica niente.
+name: Prova componenti facoltativi
+# Installa da zero la voce naturale e il lettore di scansioni, tabelle e PowerPoint, e li prova. Non pubblica niente.
 on:
   workflow_dispatch:
   push:
-    paths: ["tutor/lett*.py", "tutor/text_extract.py", "requirements-lettore*.lock", "tools/prova_lettore.py", ".github/workflows/lettore.yml"]
+    paths: ["tutor/lett*.py", "tutor/text_extract.py", "requirements-lettore*.lock", "tools/prova_lettore.py", "tutor/voce*.py", "requirements-voce.lock", "tools/prova_voce.py", ".github/workflows/lettore.yml"]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -20,4 +20,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -q python-dotenv pypdf python-docx pillow
-      - run: python tools/prova_lettore.py
+      - run: python tools/prova_voce.py
+      - if: always()
+        run: python tools/prova_lettore.py

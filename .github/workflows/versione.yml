@@ -65,7 +65,7 @@ jobs:
         run: gh release create "v$(cat VERSIONE)" pacchetti/* --target "$GITHUB_SHA" --title "Tutor AI, versione $(cat VERSIONE)" --notes-file NOVITA.txt
   mac:
     name: Prepara e prova su Mac
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

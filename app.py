@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, confronto, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -787,6 +787,8 @@ def build_plan(eid: int, use_ai: bool):
                                  use_ai=False)
     for a in plan["argomenti"]:
         db.update_chapter(con, a["id"], planned_date=a["data_studio"], priority=a["priorita"], note=a.get("nota", ""))
+        if a.get("predefinita"):       # hai scelto tu la priorità: quella proposta serve solo per il confronto
+            db.update_chapter(con, a["id"], priority_auto=a["predefinita"])
     opts = dict(ex["options"], ultimo_adattamento=today().isoformat())
     opts.pop("date_prima", None)       # le date di prima del peso delle priorità non valgono più
     db.update_exam(con, eid, plan=plan, options=opts)
@@ -984,6 +986,7 @@ def page_plan(ex):
                           pages=sum(planner.page_count(c) for c in chs if c["due"] is None and not c["suspended"]))
     cnt = asked.counts(con, ex["id"])
     priority_editor(ex, chs, cnt)
+    priority_compare(ex, chs)
     st.subheader("Argomenti")
     df = pd.DataFrame([{"id": c["id"], "Argomento": c["title"], "Pagine": c.get("pages"),
                         **({"Chiesto": cnt.get(c["id"], 0)} if cnt else {}),
@@ -1063,6 +1066,61 @@ def priority_editor(ex: dict, chs: list[dict], cnt: dict[int, int]):
                 a.markdown(c["title"].split(" · ", 1)[-1] + (f"  \n:small[:gray[{' · '.join(info)}]]" if info else ""))
                 with b:
                     priority_control(ex, c, f"pr{c['id']}")
+
+
+def priority_compare(ex: dict, chs: list[dict]):
+    """Prima di decidere: i tre piani simulati a confronto, con il giudizio."""
+    ss, eid = st.session_state, ex["id"]
+    if not ex["exam_date_d"] or ex["exam_date_d"] <= today():
+        return
+    sig = json.dumps([today().isoformat(), ex["exam_date"], ex["options"], sum(asked.counts(con, eid).values()),
+                      [[c["id"], c["priority"], c["planned_date"], c["due"], c["suspended"]] for c in chs]], default=str, sort_keys=True)
+    with st.container(border=True, key="vetro_confronto"):
+        a, b = st.columns([3, 1.2], vertical_alignment="center")
+        a.markdown("**Conviene?**  \n:small[Simula l'esame senza far contare le priorità, con le predefinite e con le tue. Non cambia nulla.]")
+        if b.button("Confronta", icon=":material/balance:", width="stretch", key=f"cf_go{eid}"):
+            with st.spinner("Simulo i tre piani fino all'esame…"):
+                ss[f"cf{eid}"] = (sig, confronto.compare(con, eid, today()))
+        old, res = ss.get(f"cf{eid}", (None, None))
+        if not res:
+            return
+        if old != sig:
+            st.caption("Hai cambiato qualcosa dopo l'ultimo confronto: premi «Confronta» per aggiornarlo.")
+            return
+        icons = {"meglio": ":material/check_circle:", "uguale": ":material/drag_handle:", "dipende": ":material/help:", "peggio": ":material/cancel:"}
+        for v in confronto.verdict(res):
+            st.markdown(f"{v['domanda']}  \n{icons[v['tipo']]} **{v['risposta']}**  \n{v['testo']}")
+        if "domande" not in res["ipotesi"]:
+            st.caption(f"Nessuno sa in anticipo cosa chiederanno. Con almeno {confronto.MIN_ASKED} domande vere in «Domande d'esame» "
+                       f"il giudizio si basa su quelle (ora sono {res['domande']}).")
+        names = [n for n in confronto.PLANS if n != "tue" or res["diverse"]]
+        pct = lambda x: "—" if x is None else f"{x * 100:.0f}%"  # noqa: E731
+        num = lambda x: f"{x * 100:.1f}%".replace(".", ",")  # noqa: E731
+        views = {"domande": "sulle domande vere", "tue": "se hai ragione tu" if res["diverse"] else "se le priorità sono giuste", "predefinite": "se hanno ragione le predefinite",
+                 "uguali": "se escono tutti uguali"}
+        cols = {}
+        for n in names:
+            p = res["piani"][n]
+            lv = confronto.by_level(p["ricordo"], res["tue"])
+            col = {"Tempo totale": fmt_min(p["minuti"]), "Ripassi": f"{p['ripassi']:.0f}",
+                   "Giorno più pesante": f"{p['picco_giorno'].strftime('%d/%m')}: {planner.fmt_num(p['picco_pagine'])} pag., {fmt_min(p['picco'])}"}
+            col |= {f"Ricordo all'esame, priorità {k}": pct(x) for k, x in lv.items()}
+            for v, label in views.items():
+                if v in res["ipotesi"] and (v != "predefinite" or res["diverse"]):
+                    full, late = res["voti"][n][v]
+                    col[f"Domande che sai {label}"] = num(full)
+                    col[f"… restando indietro, {label}"] = num(late)
+            cols[confronto.PLANS[n] if res["diverse"] else confronto.PLANS[n].replace("Con le predefinite", "Facendole contare")] = col
+        with st.expander("I numeri"):
+            st.table(pd.DataFrame(cols))
+            st.caption(f"Stime FSRS con esiti tipici, utili per confrontare i piani e non per prevedere il voto. «Restando indietro»: "
+                       f"non riesci a studiare l'ultimo {confronto.BEHIND * 100:.0f}% degli argomenti nuovi del piano. "
+                       "Differenze sotto un punto percentuale non contano.")
+        if res["diverse"]:
+            by = {c["id"]: c for c in chs}
+            with st.expander(f"Dove le tue differiscono ({len(res['diverse'])})"):
+                st.dataframe(pd.DataFrame([{"Argomento": by[i]["title"], "Predefinita": res["predefinite"][i], "Tua": res["tue"][i]}
+                                           for i in res["diverse"]]), hide_index=True, width="stretch")
 
 
 def plan_management(ex):

@@ -53,9 +53,9 @@ def active(exams: list[dict], today: date) -> list[dict]:
     return sorted((e for e in exams if e["exam_date_d"] and e["exam_date_d"] > today), key=lambda e: e["exam_date_d"])
 
 
-def load_exam(con, ex: dict, weight: float | None = None) -> Exam:
+def load_exam(con, ex: dict, weight: float | None = None, chs: list[dict] | None = None) -> Exam:
     w = float(weight if weight is not None else ex["options"].get("pesantezza", 1.0))
-    chs = [c for c in db.chapters(con, ex["id"]) if not c["suspended"]]
+    chs = [c for c in (db.chapters(con, ex["id"]) if chs is None else chs) if not c["suspended"]]
     chs = planner.adapt_order(chs, ex["options"].get("ordine_sbobine", True), bool(ex["options"].get("priorita_nel_piano")))
     return Exam(ex["id"], ex["name"], ex["exam_date_d"], [
         Topic(c["id"], planner.est_minutes(c["text"]) * w, planner.review_minutes(c["text"]) * w,
@@ -96,7 +96,7 @@ def run(exams: list[Exam], today: date, minutes: float, share: float, final_days
     credit, bank = {e.id: 0.0 for e in exams}, 0.0
 
     def review(e: Exam, t: Topic, d: date, rating: int):
-        t.card, _ = scheds.get((e.id, t.priority), sched[e.id]).review_card(t.card or Card(), Rating(rating), _dt(d))
+        t.card, _ = scheds.get((e.id, t.priority), sched[e.id]).review_card(t.card or Card(card_id=abs(t.id)), Rating(rating), _dt(d))
         due = d + timedelta(days=1) if rating == 1 else max(t.card.due.date(), d + timedelta(days=1))
         if due >= e.day and not agenda.final_done(d, due, e.day):   # come nell'app: un ripasso finale nell'ultima settimana
             due = max(d + timedelta(days=1), e.day - timedelta(days=1 + abs(t.id) % agenda.FINAL_WINDOW))

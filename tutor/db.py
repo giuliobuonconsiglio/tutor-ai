@@ -200,7 +200,7 @@ def connect(path=None) -> sqlite3.Connection:
         _backfill_revlog(con)
     cols = {r[1] for r in con.execute("PRAGMA table_info(chapters)")}
     for col, typ in (("pages", "REAL"), ("page_from", "INTEGER"), ("page_to", "INTEGER"), ("source_id", "INTEGER"), ("pdf_pages", "TEXT"),      # PDF e pagine del capitolo
-                     ("priority_set", "INTEGER NOT NULL DEFAULT 0")):     # 1 = priorità scelta a mano: nessuno la cambia da solo
+                     ("priority_set", "INTEGER NOT NULL DEFAULT 0"), ("priority_auto", "TEXT")):     # 1 = priorità scelta a mano: nessuno la cambia da solo
         if col not in cols:
             con.execute(f"ALTER TABLE chapters ADD COLUMN {col} {typ}")
     con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -276,7 +276,7 @@ def clear_plan(con, eid: int, reset_progress: bool = False):
     con.execute("UPDATE exams SET plan_json=NULL WHERE id=?", (eid,))
     if (ex := exam(con, eid)) and ex["options"].get("combinato"):      # esce dal piano combinato
         update_exam(con, eid, options=dict(ex["options"], combinato=None))
-    con.execute("UPDATE chapters SET planned_date=NULL, priority='media', priority_set=0, note='' WHERE exam_id=?", (eid,))
+    con.execute("UPDATE chapters SET planned_date=NULL, priority='media', priority_set=0, priority_auto=NULL, note='' WHERE exam_id=?", (eid,))
     if reset_progress:
         con.execute("UPDATE chapters SET card_json=NULL, due=NULL, reps=0, lapses=0, last_review=NULL, "
                     "last_score=NULL, buried_until=NULL, suspended=0 WHERE exam_id=?", (eid,))

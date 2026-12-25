@@ -225,6 +225,11 @@ le cambiano né DeepSeek quando rigenera il piano né le domande d'esame. Di nor
 
 Spegnendola tornano l'ordine e il ritmo di prima.
 
+**Conviene?** → *Confronta* simula l'esame tre volte (senza farle contare, con le predefinite, con le tue) e non cambia nulla.
+Mostra tempo, pagine e giorno più pesante, ricordo per livello di priorità e quante domande sapresti, anche se resti
+indietro. Le tue priorità non sono giudicate solo con le tue priorità: si guarda anche cosa succede se hai torto e, con almeno
+20 domande vere in *Domande d'esame*, decidono quelle. Sotto una domanda su 100 l'app dice che la differenza non conta.
+
 ## Ritmo in argomenti al giorno
 
 Il piano parte da **quanti argomenti nuovi vuoi fare al giorno** (in 🏁 Nuovo esame e in ⚙️ Opzioni). L'app ti

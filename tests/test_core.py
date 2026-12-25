@@ -1930,3 +1930,43 @@ def test_pomodoro_never_leaves_the_mac_awake(monkeypatch):
     monkeypatch.setattr(p.sys, "platform", "darwin")
     p._keep_awake()
     assert ran == [("caffeinate", "-i", "-w", str(os.getpid()))]
+
+
+def test_compare_priorities_is_fair(tmp_path):
+    from tutor import adapt, asked, confronto
+    con = db.connect(tmp_path / "t.db")
+    t = date(2026, 1, 5)
+    eid = db.add_exam(con, "E", t + timedelta(days=25), "clinico", {"nuovi_al_giorno": 1})
+    ids = [db.add_chapter(con, eid, f"M · {i}", "x " * 900, i) for i in range(12)]
+    for i in ids[:4]:
+        db.update_chapter(con, i, priority="alta")
+    adapt.adapt(con, eid, t)
+    snap = [dict(c) for c in db.chapters(con, eid)]
+    same = confronto.compare(con, eid, t, runs=3)
+    assert not same["diverse"] and len(confronto.verdict(same)) == 1
+    assert [dict(c) for c in db.chapters(con, eid)] == snap                       # il confronto non scrive nulla
+    # le predefinite restano da parte anche dopo due modifiche a mano
+    for i in ids[-4:]:
+        adapt.set_priority(con, eid, i, "bassa", t)
+        adapt.set_priority(con, eid, i, "alta", t)
+    for i in ids[:4]:
+        adapt.set_priority(con, eid, i, "bassa", t)
+    res = confronto.compare(con, eid, t, runs=6)
+    assert [res["predefinite"][i] for i in ids] == ["alta"] * 4 + ["media"] * 8 and len(res["diverse"]) == 8
+    v = res["voti"]                                                               # ognuno vince nella propria ipotesi, non sempre tu
+    assert v["tue"]["tue"][1] > v["predefinite"]["tue"][1] and v["tue"]["predefinite"][1] < v["predefinite"]["predefinite"][1]
+    assert confronto.verdict(res)[0]["tipo"] == "dipende"
+    # con le domande vere decidono quelle, anche contro le tue
+    asked.save(con, eid, "testo", [{"domanda": f"D{i}", "volte": 8, "chapter_id": i} for i in ids[:4]])
+    res = confronto.compare(con, eid, t, runs=6)
+    assert res["domande"] == 32 and confronto.verdict(res)[0]["tipo"] == "peggio"
+    # acceso o spento, il confronto dà gli stessi numeri
+    adapt.weigh(con, eid, True, t)
+    assert confronto.compare(con, eid, t, runs=6)["voti"] == res["voti"]
+
+
+def test_defaults_from_plan_saved_before():
+    from tutor import confronto
+    ex = {"plan": {"argomenti": [{"id": 1, "priorita": "alta"}, {"id": 2, "priorita": "media", "predefinita": "bassa"}]}}
+    chs = [{"id": i, "priority": "media", "priority_set": s, "priority_auto": None} for i, s in ((1, 1), (2, 1), (3, 0), (4, 1))]
+    assert confronto.defaults(ex, chs) == {1: "alta", 2: "bassa", 3: "media", 4: "media"}

@@ -7,6 +7,7 @@ Se è aperta una sessione di concentrazione, nelle pause si ferma anche quella (
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import subprocess
@@ -18,7 +19,8 @@ from datetime import date, datetime, timedelta
 
 from . import concentrazione, config, deepseek
 
-DEFAULTS = {"studio": 25, "pausa": 5, "lunga": 15, "ogni": 4, "suono": True, "da_solo": False}
+DEFAULTS = {"studio": 25, "pausa": 5, "lunga": 15, "ogni": 4, "suono": True, "da_solo": False, "vista": "cifre"}
+VIEWS = {"cifre": "Cifre", "quadrante": "Quadrante", "tutti": "Tutti e due"}
 NAMES = {"studio": "Studio", "pausa": "Pausa", "lunga": "Pausa lunga", "pronto": "Pausa finita"}
 GAP = 30                # secondi senza conto: il computer dormiva o l'app era chiusa
 STALE = 6 * 3600        # secondi: un giro lasciato a metà ieri non ricompare oggi
@@ -224,6 +226,43 @@ def _focus_on(s: dict):
     if s["fermata"] and concentrazione.available() and concentrazione.state()["fase"] == "pausa":
         concentrazione.send("riprendi")
     s["fermata"] = False
+
+
+# ------------------------------------------------------------------ quadrante
+SCALES = [(5, 1, 4), (10, 1, 2), (15, 5, 5), (20, 5, 5), (30, 5, 5), (45, 5, 5), (60, 5, 5), (90, 15, 3), (120, 10, 2), (180, 15, 3)]
+
+
+def scale(minutes: float) -> tuple[int, int, int]:
+    """Il quadrante più piccolo che contiene la durata: minuti di un giro, minuti fra due numeri, tacche fra due numeri."""
+    return next((x for x in SCALES if x[0] >= minutes), SCALES[-1])
+
+
+def dial(left: float, total: float, kind: str, still: bool = False) -> str:
+    """Timer analogico in SVG: lo spicchio è il tempo che resta e i numeri dicono quanti minuti. La lancetta gira in senso orario e a zero è in alto."""
+    whole, step, ticks = scale(total / 60)
+
+    def at(minutes: float, r: float) -> tuple[float, float]:
+        a = -2 * math.pi * minutes / whole
+        return round(100 + r * math.sin(a), 2), round(100 - r * math.cos(a), 2)
+    m = min(whole, max(0.0, left / 60))
+    out = ['<circle class="fondo" cx="100" cy="100" r="97"/>']
+    if m >= whole - 1e-6:
+        out.append('<circle class="resto" cx="100" cy="100" r="66"/>')
+    elif m > 0:
+        x, y = at(m, 66)
+        out.append(f'<path class="resto" d="M100 100L{x} {y}A66 66 0 {int(m > whole / 2)} 1 100 34Z"/>')
+    for i in range(whole // step * ticks):
+        big, v = i % ticks == 0, i * step / ticks
+        (a, b), (c, d) = at(v, 73), at(v, 78 if big else 76)
+        out.append(f'<line class="{"tacca grande" if big else "tacca"}" x1="{a}" y1="{b}" x2="{c}" y2="{d}"/>')
+        if big:
+            x, y = at(v, 87)
+            out.append(f'<text x="{x}" y="{y + 3.6:.2f}">{i * step // ticks}</text>')
+    x, y = at(m, 66)
+    out.append(f'<line class="lancetta" x1="100" y1="100" x2="{x}" y2="{y}"/><circle class="perno" cx="100" cy="100" r="5"/>')
+    minutes = math.ceil(m - 1e-6)
+    label = "Resta 1 minuto" if minutes == 1 else f"Restano {minutes} minuti"
+    return f'<svg class="quadrante {kind}{" fermo" if still else ""}" viewBox="0 0 200 200" role="img" aria-label="{label}">{"".join(out)}</svg>'
 
 
 # ------------------------------------------------------------------ suono e computer sveglio

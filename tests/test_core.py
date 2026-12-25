@@ -2212,3 +2212,20 @@ def test_minutes_needed_is_enough_and_not_more(tmp_path):
     m = ritmo.minutes_needed(ts, t, exam, o)
     ok = lambda x: ritmo.spread(ts, t, exam, dict(o, **ritmo.balanced(x, len(ts), t, exam, o)))["in_tempo"]  # noqa: E731
     assert ok(m) and not ok(m - 30)
+
+
+def test_pomodoro_dial():
+    import re
+    import xml.etree.ElementTree as ET
+    from tutor import pomodoro as p
+    assert [p.scale(m)[0] for m in (0.5, 5, 25, 30, 50, 61, 180)] == [5, 5, 30, 30, 60, 90, 180]
+    for minutes in (1, 5, 7, 15, 25, 45, 50, 90, 100, 180):
+        for left in (0, 1, minutes * 30, minutes * 60):
+            ET.fromstring(p.dial(left, minutes * 60, "studio"))         # SVG valido
+        assert all(t % s == 0 for t, s, _ in [p.scale(minutes)])
+
+    def hand(left):
+        return tuple(map(float, re.search(r'lancetta" x1="100" y1="100" x2="([\d.]+)" y2="([\d.]+)"', p.dial(left, 1800, "studio")).groups()))
+    assert hand(0) == (100, 34) and hand(900) == (100, 166)             # a zero in alto, a metà in basso
+    assert hand(450)[0] == 34 and hand(1350)[0] == 166                  # senso orario: a tre quarti dal termine è a destra
+    assert "Resta 1 minuto" in p.dial(40, 300, "pausa", True) and "fermo" in p.dial(40, 300, "pausa", True)

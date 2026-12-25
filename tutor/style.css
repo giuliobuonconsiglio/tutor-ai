@@ -140,6 +140,17 @@ html.mac [data-testid="stMainBlockContainer"] { padding-top: 2.6rem; }
 
 /* pomodoro: cifre a larghezza fissa, così il conto non balla */
 .orologio { font-size: 4.2rem; line-height: 1.1; font-weight: 650; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.orologio.al-centro { font-size: 2.6rem; text-align: center; }
+.quadrante { display: block; width: min(100%, 300px); margin: 0.2rem auto; --tinta: light-dark(#12849a, #3fb3c6); }
+.quadrante.pausa, .quadrante.lunga { --tinta: light-dark(#d07a22, #e39a4c); }
+.quadrante .fondo { fill: var(--vetro-pieno); stroke: var(--bordo); }
+.quadrante .resto { fill: var(--tinta); opacity: 0.85; }
+.quadrante.fermo .resto { opacity: 0.35; }
+.quadrante .tacca { stroke: var(--tenue); stroke-width: 0.7; opacity: 0.7; }
+.quadrante .tacca.grande { stroke-width: 1.5; opacity: 1; }
+.quadrante text { fill: currentColor; font-size: 10.5px; font-weight: 600; text-anchor: middle; font-variant-numeric: tabular-nums; }
+.quadrante .lancetta { stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
+.quadrante .perno { fill: currentColor; }
 .st-key-vetro_pomo_menu { padding: 0.45rem 0.7rem; }
 .st-key-vetro_pomo_menu p { margin: 0; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 

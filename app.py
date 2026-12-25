@@ -3357,8 +3357,12 @@ def pomo_live(eid: int):
         if ready:
             st.markdown("Quando sei pronto fai partire il prossimo pomodoro.")
         else:
-            st.markdown(f"<div class='orologio'>{fmt_clock(s['resta'] + 0.99)}</div>", unsafe_allow_html=True)
-            st.progress(min(1.0, max(0.0, 1 - s["resta"] / s["durata"])))
+            if o["vista"] != "cifre":
+                st.markdown(pomodoro.dial(s["resta"], s["durata"], s["fase"], s["in_pausa"]), unsafe_allow_html=True)      # st.html toglie gli SVG
+            if o["vista"] != "quadrante":
+                st.markdown(f"<div class='orologio{' al-centro' if o['vista'] == 'tutti' else ''}'>{fmt_clock(s['resta'] + 0.99)}</div>", unsafe_allow_html=True)
+            if o["vista"] == "cifre":
+                st.progress(min(1.0, max(0.0, 1 - s["resta"] / s["durata"])))
         st.caption(f"Pomodoro {min(s['fatti'] + 1, o['ogni'])} di {o['ogni']}" if study or ready else f"{s['fatti']} di {o['ogni']} pomodori fatti, poi la pausa lunga"
                    if s["fase"] == "pausa" else "Giro completato: alzati, bevi, guarda lontano.")
         a, b, c = st.columns(3)
@@ -3395,8 +3399,11 @@ def pomo_options():
     def number(col, label: str, name: str, low: int, high: int, **kw):
         key = f"po_{name}"
         col.number_input(label, low, high, int(o[name]), key=key, on_change=lambda: pomodoro.save_options(**{name: st.session_state[key]}), **kw)
-    st.subheader("Durate")
+    st.subheader("Opzioni")
     with st.container(key="vetro_durate", border=True):
+        st.segmented_control("Come vedere il tempo", list(pomodoro.VIEWS), default=o["vista"], required=True, format_func=pomodoro.VIEWS.get, key="po_vista",
+                             on_change=lambda: pomodoro.save_options(vista=st.session_state["po_vista"]),
+                             help="Il quadrante è come un timer da cucina: lo spicchio colorato è il tempo che resta.")
         c = st.columns(4)
         number(c[0], "Studio (minuti)", "studio", 1, 180, step=5)
         number(c[1], "Pausa (minuti)", "pausa", 1, 60)

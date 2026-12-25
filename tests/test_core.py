@@ -1381,9 +1381,9 @@ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
     f.collect(con)
     rows = f.by_topic(con, f.sessions(con))
     assert [(r["id"], r["concentrato"], r["distratto"], r["lunghe"]) for r in rows] == [(a, 1200, 600, 2), (b, 95, 5, 0)]
-    assert rows[0]["blocco"] == 10 and rows[1]["blocco"] is None and f.by_topic(con, f.sessions(con), eid + 1) == []
+    assert rows[0]["blocco"] == 15 and rows[1]["blocco"] is None and f.by_topic(con, f.sessions(con), eid + 1) == []
     rows[1] |= {"tempo": 1800, "distratto": 5}
-    assert [(t["id"], t["sessioni"] * t["durata"] >= t["minuti"], t["durata"] <= 10) for t in f.to_split(rows)] == [(a, True, True)]
+    assert [(t["id"], t["sessioni"] * t["durata"] >= t["minuti"], t["durata"] <= 15) for t in f.to_split(rows)] == [(a, True, True)]
     assert f.topic() is None or f.topic() == 999
     f.mark(a), f.mark(a)
     assert f.topic() == a and len(f._marks()) == 6

@@ -2991,9 +2991,11 @@ def focus_by_topic(ss: list[dict], exam_id: int | None, names: dict[int, str]):
         with st.container(key="vetro_dividi", border=True):
             st.markdown("**Da dividere in sessioni più brevi**")
             for t in split[:3]:
-                pages = f", circa {f'{t['pagine'] / t['sessioni']:.1f}'.replace('.', ',')} pagine l'una" if t["pagine"] else ""
+                one = t["pagine"] / t["sessioni"] if t["pagine"] else 0
+                pages = f", circa {f'{one:.1f}'.replace('.', ',')} pagine l'una" if one else ""
+                how = f"{t['sessioni']} sessioni" if t["sessioni"] <= 6 else "sessioni"          # «16 sessioni» scoraggia e basta
                 st.markdown(f"- **{t['argomento']}**: non sei concentrato per il {t['quota'] * 100:.0f}% del tempo, di solito il {t['solito'] * 100:.0f}%. "
-                            f"Prova con {t['sessioni']} sessioni da {t['durata']} minuti{pages}.")
+                            f"Prova con {how} da {t['durata']} minuti{pages}.")
     many = exam_id is None and len({t["esame"] for t in rows}) > 1
     st.dataframe(pd.DataFrame([{"Argomento": t["argomento"]} | ({"Esame": names.get(t["esame"], "")} if many else {}) |
                                {"Tempo misurato": fmt_span(t["tempo"]), "Non concentrato": t["quota"] * 100, "Distrazioni lunghe": t["lunghe"],

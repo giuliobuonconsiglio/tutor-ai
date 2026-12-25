@@ -277,7 +277,7 @@ def block(t: dict) -> int | None:
     """Quanti minuti studiare di fila: quanto si resta concentrati, in media, fra due distrazioni lunghe. None se i dati sono pochi."""
     if t["concentrato"] + t["distratto"] < 20 * 60 or t["lunghe"] < 2:
         return None
-    return min(50, max(10, 5 * round(t["concentrato"] / t["lunghe"] / 300)))
+    return min(50, max(15, 5 * round(t["concentrato"] / t["lunghe"] / 300)))
 
 
 def to_split(rows: list[dict]) -> list[dict]:

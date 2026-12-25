@@ -1955,8 +1955,9 @@ def test_checkpoint_sections_follow_titles_and_skip_what_is_not_asked(tmp_path, 
     reader.save_marks(con, ch, [_mark(1, "non_chiesto", None, mid, b)])
     s = ck.sections(con, ch)
     assert s["di"] == 2 and text[s["ora"][0]:].startswith("MORBILLO\n")            # la sezione che non chiedono si salta da sola
-    ck.save_options(sezioni="lunghe")
-    assert ck.sections(con, ch)["di"] == 2 and len(ck.sections(con, ch)["fatte"]) == 1    # la nuova lunghezza non tocca quelle fatte
+    from tutor import deepseek
+    deepseek.set_setting("checkpoint", {"pagine": 4.0, "deepseek": True})           # scelta fatta quando le sezioni andavano a pagine
+    assert ck.options()["sezioni"] == "lunghe" and ck.sections(con, ch)["di"] == 2 and len(ck.sections(con, ch)["fatte"]) == 1    # la nuova lunghezza non tocca quelle fatte
     db.update_chapter(con, ch["id"], text="Titolo nuovo\n" + text)
     assert ck.sections(con, db.chapter(con, ch["id"]))["fatte"] == []
 

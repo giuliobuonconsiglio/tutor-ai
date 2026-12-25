@@ -18,7 +18,10 @@ SKIPPED = 0.9               # sezione segnata «non chiesto» oltre questa quota
 
 
 def options() -> dict:
-    return {**DEFAULTS, **(deepseek.setting("checkpoint") or {})}
+    saved = dict(deepseek.setting("checkpoint") or {})
+    if pages := saved.pop("pagine", None):                  # prima si sceglievano le pagine per sezione
+        saved.setdefault("sezioni", "brevi" if pages <= 1 else "medie" if pages < 3 else "lunghe")
+    return {**DEFAULTS, **saved}
 
 
 def save_options(**kw):

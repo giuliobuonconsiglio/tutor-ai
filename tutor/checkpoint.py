@@ -147,6 +147,14 @@ def _point(ch: dict, a: int, b: int, kind: str, p: dict) -> dict:
             "start": at and at[0], "end": at and at[1], "sa": None}
 
 
+def _same(p: dict, q: dict) -> bool:
+    """I due punti citano (quasi) lo stesso passaggio."""
+    if p["start"] is None or q["start"] is None:
+        return False
+    common = min(p["end"], q["end"]) - max(p["start"], q["start"])
+    return common >= 0.8 * max(p["end"] - p["start"], q["end"] - q["start"])
+
+
 def check(con, ch: dict, a: int, b: int, heard: str, cli=None) -> dict:
     """Confronta la ripetizione con la sezione: {"punti": [...], "commento"}"""
     runs, _ = reader.runs(con, ch)
@@ -156,8 +164,10 @@ def check(con, ch: dict, a: int, b: int, heard: str, cli=None) -> dict:
         lost, wrong = d["mancano"], d.get("errori") or []
         if not (isinstance(lost, list) and isinstance(wrong, list)):
             raise ValueError("«mancano» ed «errori» devono essere elenchi")
-        points = [_point(ch, a, b, "errore", p) for p in wrong if isinstance(p, dict)] + \
-                 [_point(ch, a, b, "manca", p) for p in lost[:MAX_POINTS] if isinstance(p, dict)]
+        points = [_point(ch, a, b, "errore", p) for p in wrong if isinstance(p, dict)]
+        for p in [_point(ch, a, b, "manca", p) for p in lost[:MAX_POINTS] if isinstance(p, dict)]:
+            if not any(_same(p, e) for e in points if e["tipo"] == "errore"):        # un errore a volte torna anche tra i mancati
+                points.append(p)
         return {"punti": [p for p in points if p["punto"]], "commento": str(d.get("commento") or "").strip()}
     return deepseek.json_call(SYSTEM.format(n=MAX_POINTS, notes=notes),
                               f"Argomento: {ch['title']}\n\n<<<SEZIONE\n{text}\nSEZIONE>>>\n\n<<<RIPETIZIONE\n{heard}\nRIPETIZIONE>>>\n\nRispondi in json.",

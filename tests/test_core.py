@@ -1974,7 +1974,8 @@ def test_checkpoint_sends_one_section_and_brings_back_only_missed_points(tmp_pat
 
     def fake(system, user, check, **kw):
         seen.update(system=system, user=user, kw=kw)
-        return check({"mancano": [{"punto": "segno 26", "citazione": line(2).upper(), "domanda": "Come si riconosce il secondo?"}, {"punto": "altro", "citazione": "non c'è"}],
+        return check({"mancano": [{"punto": "segno 26", "citazione": line(2).upper(), "domanda": "Come si riconosce il secondo?"}, {"punto": "altro", "citazione": "non c'è"},
+                                  {"punto": "il farmaco è il 7", "citazione": "si tratta con il farmaco 7"}],
                       "errori": [{"detto": "farmaco 9", "corretto": "farmaco 7", "citazione": "si tratta con il farmaco 7", "domanda": "Quale farmaco?"}], "commento": "Bene."})
     monkeypatch.setattr(deepseek, "json_call", fake)
     res = ck.check(con, ch, a, b, "ho detto questo")

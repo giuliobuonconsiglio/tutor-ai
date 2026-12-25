@@ -2837,9 +2837,11 @@ def focus_options():
             focus_files(kind, o)
         if kinds:
             a, b = st.columns(2)
-            a.slider("Avvisami dopo", 3, 60, int(o["attesa"]), format="%d secondi", key="fo_attesa", on_change=focus_changed, args=("attesa", "fo_attesa"))
+            a.slider("Avvisami dopo", 1, 60, int(o["attesa"]), format="%d s", key="fo_attesa", on_change=focus_changed, args=("attesa", "fo_attesa"))
             if kinds != ["meme"]:
                 b.slider("Volume", 0.05, 1.0, float(o["volume"]), 0.05, format="percent", key="fo_volume", on_change=focus_changed, args=("volume", "fo_volume"))
+                st.segmented_control("Alla distrazione successiva audio e video", [False, True], default=bool(o["riprendi"]), required=True, key="fo_riprendi",
+                                     format_func={False: "Ripartono da capo", True: "Riprendono da dove erano"}.get, on_change=focus_changed, args=("riprendi", "fo_riprendi"))
             if "video" in kinds:
                 st.toggle("Fammi vedere il video per intero", o["intero"], key="fo_intero", on_change=focus_changed, args=("intero", "fo_intero"),
                           help="Se è spento il video si chiude appena torni a guardare lo schermo.")
@@ -2851,7 +2853,7 @@ def focus_options():
                              on_change=focus_changed, args=("sensibilita", "fo_sens"),
                              help="Se ti richiama mentre studi abbassala; se non si accorge che ti distrai alzala.")
     st.caption("Le immagini della webcam vengono analizzate sul Mac e buttate subito: non sono salvate né inviate. Conta dove guardano gli occhi, non dove è girata la testa. "
-               "I tuoi clic, di cui l'app legge solo la posizione, tengono precisa la mira. Un'occhiata sotto i 2 secondi non conta. "
+               "I tuoi clic, di cui l'app legge solo la posizione, tengono precisa la mira. Un'occhiata sotto i 2 secondi non conta (sotto 1 secondo, se l'avviso parte dopo 1 secondo). "
                "Mentre registri una ripetizione guardare altrove non è una distrazione. Se ti allontani per più di 5 minuti la sessione va in pausa da sola.")
 
 

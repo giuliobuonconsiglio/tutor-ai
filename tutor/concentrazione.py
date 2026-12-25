@@ -22,7 +22,7 @@ TYPES = {"meme": ["jpg", "jpeg", "png", "gif", "heic", "webp"], "video": ["mp4",
 REASONS = {"assente": "Non eri davanti al Mac", "testa": "Testa girata", "giu": "Sguardo in basso", "occhi": "Occhi fuori dallo schermo",
            "chiusi": "Occhi chiusi"}
 SYSTEM_SOUNDS = ["/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones", "/System/Library/Sounds"]
-DEFAULTS = {"avvisi": ["meme"], "scelte": {}, "attesa": 8, "volume": 0.7, "intero": False, "sensibilita": "media", "carta": False}
+DEFAULTS = {"avvisi": ["meme"], "scelte": {}, "attesa": 8, "volume": 0.7, "intero": False, "riprendi": False, "sensibilita": "media", "carta": False}
 ALIVE = 5               # secondi: se lo stato è più vecchio l'app non sta misurando
 
 
@@ -104,7 +104,7 @@ def for_app(o: dict) -> dict:
         alerts.append({"tipo": kind, "file": chosen})
     first = alerts[0] if alerts else {"tipo": "nessuno", "file": []}        # per un'app più vecchia, che conosce un avviso solo
     return {"avvisi": alerts, "avviso": first["tipo"], "file": first["file"], "attesa": float(o["attesa"]), "volume": float(o["volume"]), "intero": bool(o["intero"]),
-            "sensibilita": o["sensibilita"], "carta": bool(o["carta"])}
+            "riprendi": bool(o["riprendi"]), "sensibilita": o["sensibilita"], "carta": bool(o["carta"])}
 
 
 # ------------------------------------------------------------------ comandi e stato

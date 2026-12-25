@@ -1342,6 +1342,7 @@ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
     f.save_options(avvisi=["suoneria", "meme"], scelte={"suoneria": ["uno.mp3", "tre.mp3", "tolta.mp3"]})
     both = f.for_app(f.options())["avvisi"]
     assert [a["tipo"] for a in both] == ["meme", "suoneria"] and [Path(x).name for x in both[1]["file"]] == ["uno.mp3", "tre.mp3"]
+    assert f.for_app(f.options())["riprendi"] is False and f.for_app(f.options() | {"riprendi": True, "attesa": 1})["riprendi"] is True
     f.save_options(avvisi=["video"])
     assert len(f.for_app(f.options())["file"]) == 2
     f.save_options(scelte={"video": "mio_ video.mp4"})

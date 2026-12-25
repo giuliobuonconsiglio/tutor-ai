@@ -36,7 +36,8 @@ struct Judge {
 
 struct Meter {
     enum State: String { case focused = "c", away = "d", paused = "p" }
-    static let leave = 2.0, back = 0.6, forgive = 0.4       // secondi: un'occhiata breve non è una distrazione
+    static let back = 0.6, forgive = 0.4
+    var leave = 2.0                                         // secondi: un'occhiata più breve non è una distrazione
 
     var state = State.focused
     var focused = 0.0, away = 0.0, paused = 0.0, longest = 0.0
@@ -53,7 +54,7 @@ struct Meter {
         if against {
             doubt += dt
             agree = 0
-            if doubt >= (state == .focused ? Meter.leave : Meter.back) { flip(at: t) }
+            if doubt >= (state == .focused ? leave : Meter.back) { flip(at: t) }
         } else {
             agree += dt
             add(dt)
@@ -126,13 +127,14 @@ struct Alert {
     var sounds: [String] = []
 
     /// Le opzioni della pagina: «avvisi» è un elenco di {tipo, file}; senza, valgono quelle di una pagina più vecchia, con un avviso solo.
-    init(_ options: [String: Any]) {
+    /// `last` è il video interrotto l'ultima volta: se si riprende da dove si era e c'è ancora, tocca a lui.
+    init(_ options: [String: Any], last: String? = nil) {
         let list = options["avvisi"] as? [[String: Any]] ?? [["tipo": options["avviso"] as? String ?? "meme", "file": options["file"] as? [String] ?? []]]
         for a in list {
             let files = a["file"] as? [String] ?? []
             switch a["tipo"] as? String {
             case "meme": meme = files.randomElement() ?? ""
-            case "video": video = files.randomElement()
+            case "video": video = last.flatMap { files.contains($0) ? $0 : nil } ?? files.randomElement()
             case "suoneria": sounds = files.isEmpty ? [""] : files
             default: break
             }
@@ -153,8 +155,22 @@ final class Alarm {
     private var whole = false               // il video va visto per intero
     private(set) var on = false
     private(set) var problem = ""
+    private var video = ""                  // il video che si sta vedendo
 
-    func show(_ a: Alert, volume: Float, whole: Bool, limit seconds: Double = 90) {
+    /// Dove si è interrotto ogni file (percorso → secondi), e l'ultimo video. Resta su disco: vale anche dopo aver chiuso l'app.
+    struct Stops: Codable {
+        var at: [String: Double] = [:]
+        var video: String?
+    }
+    private(set) var stops = Stops()
+    private let file: URL
+
+    init(_ folder: URL) {
+        file = folder.appendingPathComponent("riprese.json")
+        if let d = try? Data(contentsOf: file), let s = try? JSONDecoder().decode(Stops.self, from: d) { stops = s }
+    }
+
+    func show(_ a: Alert, volume: Float, whole: Bool, resume: Bool = false, limit seconds: Double = 90) {
         hide()
         guard !a.isEmpty else { return }
         problem = ""
@@ -163,7 +179,7 @@ final class Alarm {
         self.whole = whole && a.video != nil
         let both = a.meme != nil && a.video != nil          // meme a sinistra, video a destra
         if let path = a.meme { showImage(path, side: both ? -1 : 0) }
-        if let path = a.video { showVideo(path, volume: volume, side: both ? 1 : 0) }
+        if let path = a.video { showVideo(path, volume: volume, resume: resume, side: both ? 1 : 0) }
         for path in a.sounds {
             if let s = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path)) { sounds.append(s) } else { problem = "Uno dei suoni scelti non si può suonare." }
         }
@@ -177,12 +193,13 @@ final class Alarm {
             s.volume = volume / Float(sounds.count).squareRoot()
             s.numberOfLoops = -1
             s.prepareToPlay()
+            if resume, let at = stops.at[s.url?.path ?? ""], at < s.duration { s.currentTime = at }
             s.play(atTime: start)
         }
         limit = Timer.scheduledTimer(withTimeInterval: self.whole ? 600 : seconds, repeats: false) { [weak self] _ in self?.hide() }
     }
 
-    private func showVideo(_ path: String, volume: Float, side: CGFloat) {
+    private func showVideo(_ path: String, volume: Float, resume: Bool, side: CGFloat) {
         let url = URL(fileURLWithPath: path), item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.volume = volume
@@ -193,10 +210,21 @@ final class Alarm {
         open(view, ratio: ratio(url), side: side)
         watch = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             guard let self = self else { return }
-            if self.whole { self.whole = false; self.hide() } else { p.seek(to: .zero); p.play() }
+            if self.whole {                             // visto tutto: la prossima volta si ricomincia
+                self.whole = false
+                self.hide()
+                self.stops.at[path] = nil
+                self.stops.video = nil
+                self.keep()
+            } else { p.seek(to: .zero); p.play() }
         }
         player = p
-        p.play()
+        video = path
+        if resume, let at = stops.at[path] {
+            p.seek(to: CMTime(seconds: at, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                DispatchQueue.main.async { if self?.player === p { p.play() } }       // se intanto non è già stato chiuso
+            }
+        } else { p.play() }
     }
 
     private func showImage(_ path: String, side: CGFloat) {
@@ -223,16 +251,30 @@ final class Alarm {
     }
 
     private func stopSounds() {
-        sounds.forEach { $0.stop() }
+        for s in sounds {
+            if let path = s.url?.path { stops.at[path] = s.currentTime }
+            s.stop()
+        }
+        if !sounds.isEmpty { keep() }
         sounds = []
     }
+
+    private func keep() { try? JSONEncoder().encode(stops).write(to: file, options: .atomic) }
 
     func hide() {
         limit?.invalidate()
         limit = nil
         if let w = watch { NotificationCenter.default.removeObserver(w) }
         watch = nil
-        player?.pause()
+        if let p = player {
+            p.pause()
+            let at = p.currentTime().seconds
+            if at.isFinite {
+                stops.at[video] = at
+                stops.video = video
+                keep()
+            }
+        }
         player = nil
         stopSounds()
         panels.forEach { $0.orderOut(nil) }
@@ -303,7 +345,7 @@ final class Focus: NSObject {
     var recording: () -> Bool = { false }           // registri una ripetizione: guardare altrove mentre si pensa è normale
     var openWindow: () -> Void = {}
     private let eyes = Eyes()
-    private let alarm = Alarm()
+    private lazy var alarm = Alarm(folder)
     private var phase = Phase.idle
     private var message = ""
     private var judge = Judge()
@@ -574,11 +616,13 @@ final class Focus: NSObject {
             let mic = recording()
             let why = mic ? nil : judge.reason(look)
             lastReason = why
+            let wait = max(1, options["attesa"] as? Double ?? 8)
+            meter.leave = min(2, wait)                  // chi vuole l'avviso dopo 1 secondo conta anche le occhiate da 1 secondo
             meter.tick(dt, at: offset, why)
             if meter.state == .focused {
                 alarmed = false
                 if why == nil { alarm.back() }
-            } else if why != nil, !alarmed, meter.awayFor >= max(3, options["attesa"] as? Double ?? 8) {
+            } else if why != nil, !alarmed, meter.awayFor >= wait - 0.01 {
                 alarmed = true
                 ring(limit: 90)
             }
@@ -594,7 +638,9 @@ final class Focus: NSObject {
     }
 
     private func ring(limit: Double) {
-        alarm.show(Alert(options), volume: Float(options["volume"] as? Double ?? 0.7), whole: options["intero"] as? Bool ?? false, limit: limit)
+        let resume = options["riprendi"] as? Bool ?? false
+        alarm.show(Alert(options, last: resume ? alarm.stops.video : nil), volume: Float(options["volume"] as? Double ?? 0.7),
+                   whole: options["intero"] as? Bool ?? false, resume: resume, limit: limit)
         if !alarm.problem.isEmpty { message = alarm.problem }
     }
 
@@ -788,6 +834,15 @@ func focusSelfTest(_ photos: [String]) {
     let mix = Alert(["avvisi": [["tipo": "meme", "file": ["a.png"]], ["tipo": "suoneria", "file": ["1.mp3", "2.mp3", "3.mp3"]]]])
     check(mix.meme == "a.png" && mix.video == nil && mix.sounds.count == 3, "meme e più suoni insieme")
     check(Alert(["avvisi": [[String: Any]]()]).isEmpty && Alert(["avviso": "nessuno"]).isEmpty && Alert(["avviso": "suoneria", "file": ["1.mp3"]]).sounds == ["1.mp3"], "nessun avviso, opzioni vecchie")
+    let films: [String: Any] = ["avvisi": [["tipo": "video", "file": ["a.mp4", "b.mp4"]]]]
+    check((0..<20).allSatisfy { _ in Alert(films, last: "b.mp4").video == "b.mp4" } && Alert(films, last: "tolto.mp4").video != "tolto.mp4", "riprende il video interrotto")
+    var quick = Meter()
+    quick.leave = 1
+    t = 0
+    play(&quick, &t, 5, nil); play(&quick, &t, 0.6, .occhi); play(&quick, &t, 5, nil)
+    let blink = quick.count
+    play(&quick, &t, 1.2, .occhi)
+    check(blink == 0 && quick.count == 1 && quick.awayFor >= 0.99, "avviso dopo 1 secondo")
     if !photos.isEmpty {
         do {
             let model = try IrisModel()

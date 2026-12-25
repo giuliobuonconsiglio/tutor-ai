@@ -2898,7 +2898,7 @@ def focus_options():
             focus_files(kind, o)
         if kinds:
             a, b = st.columns(2)
-            waits = sorted({0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 45, 60, float(o["attesa"])})
+            waits = sorted({0.1, 0.2, 0.3, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 45, 60, float(o["attesa"])})
             a.select_slider("Avvisami dopo", waits, float(o["attesa"]), format_func=lambda x: f"{x:g} s".replace(".", ","), key="fo_attesa", on_change=focus_changed, args=("attesa", "fo_attesa"))
             if kinds != ["meme"]:
                 b.slider("Volume", 0.05, 1.0, float(o["volume"]), 0.05, format="percent", key="fo_volume", on_change=focus_changed, args=("volume", "fo_volume"))

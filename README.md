@@ -311,7 +311,8 @@ modello. Le ritrovi in 📈 Statistiche, nello storico.
 **direzione degli occhi** (le iridi, compensando la testa: girarla mentre guardi lo schermo non conta), gli occhi chiusi e se non c'è nessuno. La prima
 volta si calibra seguendo dei puntini; *Vedi dove guardo* mostra un puntino che segue lo sguardo. L'errore è di qualche centimetro. Quando ti distrai partono un **meme**, un **video** e uno o più
 **suoni** (tuoi o del Mac): scegli tu quali, anche tutti insieme, finché non torni a guardare. Audio e video possono ripartire ogni volta da capo o riprendere da dove si erano interrotti. Puoi anche solo contare il tempo. Con *Studio su carta* guardare il foglio vale come
-concentrazione. **Statistiche** riporta tempo concentrato e non concentrato, per giorno, per esame e per sessione, e che cosa ti ha distratto.
+concentrazione. **Statistiche** riporta tempo concentrato e non concentrato, per giorno, per esame e per sessione, e che cosa ti ha distratto. Se scegli *Che cosa studi*
+(in *Ripeti* cambia da sé) vedi anche su quali argomenti ti distrai di più e in quante sessioni conviene dividerli.
 
 Gira tutto sul Mac: le immagini della webcam non vengono salvate né inviate. Le iridi le trova `tools/mac/Iridi.mlpackage`, cioè il Face Landmarker di
 Google MediaPipe (licenza Apache 2.0) convertito in Core ML. Il codice è in `tools/mac/sguardo.swift` (dove guardi), `tools/mac/concentrazione.swift` (misura, avvisi) e `tutor/concentrazione.py` (archivio e statistiche). Prove senza webcam:

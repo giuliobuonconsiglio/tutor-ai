@@ -857,6 +857,8 @@ def page_repeat(ex):
     cid = st.selectbox("Argomento", ids, index=ids.index(cur) if cur in ids else 0,
                        format_func=lambda i: by[i]["title"])
     st.session_state["chapter_id"] = cid
+    if concentrazione.available():
+        concentrazione.mark(cid)
     ch = by[cid]
     new = ch["due"] is None
     info = ":material/radio_button_unchecked: Nuovo argomento: studialo, poi chiudi la sbobina e ripeti come all'orale." if new else \
@@ -2754,6 +2756,7 @@ def page_focus(ex):
     t1, t2 = st.tabs([":material/visibility: Sessione", ":material/bar_chart: Statistiche"])
     with t1:
         if concentrazione.available():
+            focus_topic(ex)
             focus_live(ex["id"])
             focus_options()
         else:
@@ -2762,6 +2765,18 @@ def page_focus(ex):
                     + (" La webcam richiede anche l'app nuova: scaricala da GitHub e sostituisci quella in Applicazioni." if config.SHARED else ""))
     with t2:
         focus_stats(ex)
+
+
+def focus_topic(ex):
+    """A quale argomento va il tempo misurato; «Ripeti» lo cambia da sé."""
+    names = {c["id"]: c["title"] for c in db.chapters(con, ex["id"])}
+    cur = concentrazione.topic()
+    if cur not in names:
+        cur = None
+    key = f"fo_topic_{ex['id']}_{cur}"
+    st.selectbox("Che cosa studi", [None, *names], index=[None, *names].index(cur), format_func=lambda i: names.get(i, "Nessun argomento in particolare"), key=key,
+                 on_change=lambda: concentrazione.mark(st.session_state[key]),
+                 help="Serve a sapere su quali argomenti ti distrai di più. Puoi cambiarlo anche a sessione aperta; quando apri un argomento in «Ripeti» cambia da solo.")
 
 
 def fmt_clock(s: float) -> str:
@@ -2945,8 +2960,9 @@ def focus_stats(ex):
         tot = sum(why.values())
         st.dataframe(pd.DataFrame([{"Motivo": k, "Tempo": fmt_span(v), "Quota": v / tot * 100} for k, v in why.items()]), hide_index=True, width="stretch",
                      column_config={"Quota": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f%%")})
-    st.subheader("Sessioni")
     names = exam_labels(db.exams(con))
+    focus_by_topic([s for s in concentrazione.sessions(con) if s["started_at"] >= since], ex["id"] if mine else None, names)
+    st.subheader("Sessioni")
     by = {s["id"]: s for s in everything}
 
     def label(i: int) -> str:
@@ -2962,6 +2978,28 @@ def focus_stats(ex):
         if st.button("Elimina questa sessione", type="primary"):
             concentrazione.delete(con, sid)
             st.rerun()
+
+
+def focus_by_topic(ss: list[dict], exam_id: int | None, names: dict[int, str]):
+    st.subheader("Per argomento")
+    rows = concentrazione.by_topic(con, ss, exam_id)
+    if not rows:
+        st.caption("Scegli l'argomento in «Sessione», sotto «Che cosa studi», oppure aprilo in «Ripeti»: qui vedrai su quali ti distrai di più.")
+        return
+    split = concentrazione.to_split(rows)
+    if split:
+        with st.container(key="vetro_dividi", border=True):
+            st.markdown("**Da dividere in sessioni più brevi**")
+            for t in split[:3]:
+                pages = f", circa {f'{t['pagine'] / t['sessioni']:.1f}'.replace('.', ',')} pagine l'una" if t["pagine"] else ""
+                st.markdown(f"- **{t['argomento']}**: non sei concentrato per il {t['quota'] * 100:.0f}% del tempo, di solito il {t['solito'] * 100:.0f}%. "
+                            f"Prova con {t['sessioni']} sessioni da {t['durata']} minuti{pages}.")
+    many = exam_id is None and len({t["esame"] for t in rows}) > 1
+    st.dataframe(pd.DataFrame([{"Argomento": t["argomento"]} | ({"Esame": names.get(t["esame"], "")} if many else {}) |
+                               {"Tempo misurato": fmt_span(t["tempo"]), "Non concentrato": t["quota"] * 100, "Distrazioni lunghe": t["lunghe"],
+                                "Ti distrai a lungo ogni": fmt_span(t["tempo"] / t["lunghe"]) if t["lunghe"] else "—"} for t in rows]),
+                 hide_index=True, width="stretch", column_config={"Non concentrato": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f%%")})
+    st.caption(f"Le distrazioni lunghe durano almeno {concentrazione.LONG} secondi. Per consigliarti come dividere un argomento servono almeno 20 minuti misurati.")
 
 
 def focus_scale(names: list[str]):

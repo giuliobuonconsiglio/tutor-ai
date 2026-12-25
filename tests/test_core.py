@@ -1371,8 +1371,24 @@ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
     assert list(f.reasons(ss).items())[0] == ("Sguardo in basso", 160)
     assert [(x["stato"], (x["fine"] - x["inizio"]).seconds) for x in f.timeline(ss[0])] == [
         ("Concentrato", 250), ("Non concentrato", 100), ("Pausa", 100), ("Concentrato", 150)]
+    # per argomento: chi si distrae di più viene prima, gli argomenti scaduti o cancellati non contano
+    a, b = (db.add_chapter(con, eid, t, "parola " * 6000, pages=20) for t in ("Ictus", "Cefalee"))
+    con.execute("UPDATE chapters SET created_at='2026-01-01T00:00:00'")
+    start = time.mktime((2026, 12, 25, 10, 0, 0, 0, 0, -1))
+    (tmp_path / "conc/argomenti.json").write_text(json.dumps([[start - 7 * 3600, b], [start - 60, a], [start + 1800, None], [start + 2400, b], [start + 2500, 999]]))
+    cuts = [[0, "c"], [600, "d"], [900, "c"], [1200, "d"], [1500, "c"], [2410, "d"], [2415, "c"]]
+    (d / "e.json").write_text(json.dumps(base | {"id": "e", "inizio": "2026-12-25T10:00:00", "tratti": cuts, "durata": 3600.0}))
+    f.collect(con)
+    rows = f.by_topic(con, f.sessions(con))
+    assert [(r["id"], r["concentrato"], r["distratto"], r["lunghe"]) for r in rows] == [(a, 1200, 600, 2), (b, 95, 5, 0)]
+    assert rows[0]["blocco"] == 10 and rows[1]["blocco"] is None and f.by_topic(con, f.sessions(con), eid + 1) == []
+    rows[1] |= {"tempo": 1800, "distratto": 5}
+    assert [(t["id"], t["sessioni"] * t["durata"] >= t["minuti"], t["durata"] <= 10) for t in f.to_split(rows)] == [(a, True, True)]
+    assert f.topic() is None or f.topic() == 999
+    f.mark(a), f.mark(a)
+    assert f.topic() == a and len(f._marks()) == 6
     db.delete_exam(con, eid)
-    assert len(f.sessions(con)) == 2
+    assert len(f.sessions(con)) == 3 and f.by_topic(con, f.sessions(con)) == []
 
 
 # ------------------------------------------------------------------ voce del commissario

@@ -263,11 +263,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        spinner.stopAnimation(nil)
-        label.isHidden = true
+        guard web.isHidden else { return }          // pagina ricaricata: è già in vista
+        web.alphaValue = 0                          // trasparente, non nascosta: da nascosta WebKit la rallenta
         web.isHidden = false
-        window.makeFirstResponder(web)
-        if selfTest { DispatchQueue.main.asyncAfter(deadline: .now() + 12) { self.report() } }
+        waitForContent(until: Date() + 90)
+    }
+
+    /// Al primo avvio Python impiega anche mezzo minuto a disegnare la pagina: finché è vuota restano rotellina e scritta.
+    func waitForContent(until limit: Date) {
+        web.evaluateJavaScript("document.querySelector('.st-key-nav') !== null") { value, _ in
+            guard value as? Bool == true || Date() > limit else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.waitForContent(until: limit) }
+                return
+            }
+            self.spinner.stopAnimation(nil)
+            self.label.isHidden = true
+            self.web.alphaValue = 1
+            self.window.makeFirstResponder(self.web)
+            if self.selfTest { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.report() } }
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }

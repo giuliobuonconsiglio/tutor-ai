@@ -305,6 +305,13 @@ modello. Le ritrovi in 📈 Statistiche, nello storico.
 - **📄 Scheda finale**: una pagina per capitolo con punti chiave, tuoi errori e domande più chieste, da leggere o stampare
   (file Word, un foglio A4 per capitolo). Compare in 📅 Oggi negli ultimi 3 giorni.
 
+## ⏲️ Pomodoro
+
+**⏲️ Pomodoro** alterna studio e pause a tempo: 25 minuti di studio, 5 di pausa e una pausa lunga di 15 ogni 4 pomodori, tutto modificabile. Il conto lo tiene il
+programma e non la pagina, quindi va avanti anche in un'altra app; a ogni cambio c'è un suono. In tutte le altre pagine compare nel menu. Se il computer va in stop
+durante lo studio il conto si ferma. Con una sessione di *Concentrazione* aperta, nelle pause si ferma anche la webcam: niente avvisi e niente distrazioni contate.
+Il codice è in `tutor/pomodoro.py`.
+
 ## 👁️ Concentrazione (solo app per Mac)
 
 **👁️ Concentrazione** usa la webcam per capire se stai guardando lo schermo, anche mentre studi in un'altra app: segue la

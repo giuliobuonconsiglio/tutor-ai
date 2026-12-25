@@ -1682,3 +1682,142 @@ def test_plan_keeps_priorities_chosen_by_hand(monkeypatch):
         assert (by[3]["data_studio"] < by[1]["data_studio"]) == on == ('"priorita": "alta"' in seen["user"])
         fb = planner.make_plan("E", "clinico", topics, date(2026, 1, 5), date(2026, 2, 5), o, use_ai=False)
         assert (fb["argomenti"][0]["id"] == 3) == on
+
+
+@pytest.fixture
+def pomo(tmp_path, monkeypatch):
+    from tutor import concentrazione, config, deepseek, pomodoro as p
+    monkeypatch.delenv("TUTOR_CONCENTRAZIONE", raising=False)
+    monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(p, "_watch", lambda s: None)            # il conto lo si fa girare a mano
+    rung, clock = [], SimpleNamespace(t=1_800_000_000.0)
+    monkeypatch.setattr(p, "_ring", lambda sound, title, text: rung.append(title))
+    monkeypatch.setattr(p, "_keep_awake", lambda: None)
+    focus, sent = {"fase": "fermo"}, []
+    monkeypatch.setattr(concentrazione, "state", lambda: dict(focus))
+    monkeypatch.setattr(concentrazione, "send", lambda a, e=None: (sent.append(a), focus.update(fase={"pausa": "pausa", "riprendi": "attivo"}[a])))
+
+    def pass_time(seconds, step=10.0, busy=None):
+        """Fa scorrere il tempo; il conto si riattacca a ogni fase, come farebbe _watch."""
+        end = clock.t + seconds
+
+        def sleep(_):
+            if clock.t >= end:
+                raise TimeoutError
+            clock.t = min(end, clock.t + step)
+            if busy:
+                busy()
+        monkeypatch.setattr(p.time, "sleep", sleep)
+        while (s := p._read()) and p._runs(s):
+            try:
+                p._count(s["id"])
+            except TimeoutError:
+                return
+        clock.t = end
+    monkeypatch.setattr(p.time, "time", lambda: clock.t)
+    # la data di pomodoro.vivo segue l'orologio finto
+    import os
+    real = Path.touch
+
+    def touch(self, *a, **k):
+        real(self, *a, **k)
+        os.utime(self, (clock.t, clock.t))
+    monkeypatch.setattr(Path, "touch", touch)
+    return SimpleNamespace(p=p, clock=clock, rung=rung, focus=focus, sent=sent, go=pass_time, on=lambda: monkeypatch.setenv("TUTOR_CONCENTRAZIONE", str(tmp_path / "c")))
+
+
+def test_pomodoro_cycle_long_break_and_log(pomo):
+    p = pomo.p
+    p.save_options(studio=50, pausa=10, lunga=30, ogni=2, da_solo=True)
+    p.start(3)
+    pomo.go(49 * 60)
+    s = p.current()
+    assert s["fase"] == "studio" and 50 <= s["resta"] <= 70
+    pomo.go(2 * 60)
+    assert p.current()["fase"] == "pausa" and pomo.rung == ["Pomodoro finito"]
+    pomo.go(10 * 60)
+    assert p.current()["fase"] == "studio"
+    pomo.go(50 * 60)
+    assert p.current()["fase"] == "lunga" and p.current()["fatti"] == 2
+    pomo.go(31 * 60)
+    assert p.current()["fase"] == "studio" and p.current()["fatti"] == 0
+    day = date.fromtimestamp(pomo.clock.t)
+    rows = p.by_day(day, 7)
+    assert sum(r["pomodori"] for r in rows) == 2 and sum(r["secondi"] for r in rows) == 6000
+    p.save_options(da_solo=False)
+    p.skip()                                    # interrotto dopo circa un minuto: non è un pomodoro completo
+    pomo.go(20 * 60)
+    assert p.current()["fase"] == "pronto" and pomo.rung[-1] == "Pausa finita"
+    p.skip()
+    assert p.current()["fase"] == "studio"
+    p.stop()
+    assert p.current() is None and sum(r["pomodori"] for r in p.by_day(day, 7)) == 2
+
+
+def test_pomodoro_pause_and_computer_asleep(pomo):
+    p = pomo.p
+    p.start()
+    pomo.go(600)
+    p.pause()
+    left = p.current()["resta"]
+    pomo.clock.t += 3600
+    assert p.current()["resta"] == left and p.current()["in_pausa"]
+    p.resume()
+    pomo.go(300)
+    pomo.clock.t += 7200                        # stop del computer durante lo studio
+    pomo.go(1)
+    s = p.current()
+    assert s["fase"] == "studio" and s["in_pausa"] and abs(s["resta"] - 600) < 15 and pomo.rung == []
+    p.resume()
+    pomo.go(605)
+    assert p.current()["fase"] == "pausa"
+    pomo.clock.t += 7200                        # stop durante la pausa: la pausa è finita, senza suonare al risveglio
+    pomo.go(1)
+    assert p.current()["fase"] == "pronto" and pomo.rung == ["Pomodoro finito"]
+
+
+def test_pomodoro_breaks_stop_the_focus_session(pomo):
+    p = pomo.p
+    pomo.on()
+    pomo.focus["fase"] = "attivo"
+    p.start()
+    pomo.go(26 * 60)
+    assert p.current()["fase"] == "pausa" and pomo.sent == ["pausa"]
+    pomo.go(5 * 60)
+    assert p.current()["fase"] == "pronto" and pomo.sent == ["pausa"]       # finché non ricomincia resta ferma
+    p.skip()
+    assert pomo.sent == ["pausa", "riprendi"] and pomo.focus["fase"] == "attivo"
+    pomo.go(26 * 60)
+    pomo.go(60, busy=lambda: pomo.focus.update(fase="attivo"))              # riprende la sessione a mano: la pausa finisce
+    assert p.current()["fase"] == "studio"
+    pomo.focus["fase"] = "pausa"                # l'ha fermata lui: il pomodoro non la riaccende
+    n = len(pomo.sent)
+    pomo.go(24 * 60)
+    pomo.go(2 * 60)
+    assert p.current()["fase"] == "pausa"
+    p.skip()
+    assert len(pomo.sent) == n
+    pomo.focus.update(fase="attivo", registra=True)                         # sta ripetendo a voce: la pausa aspetta
+    pomo.go(30 * 60)
+    assert p.current()["fase"] == "studio"
+    pomo.focus["registra"] = False
+    pomo.go(20)
+    assert p.in_break() and pomo.focus["fase"] == "pausa"
+
+
+def test_pomodoro_counts_by_itself(tmp_path, monkeypatch):
+    import time
+    from tutor import config, deepseek, pomodoro as p
+    monkeypatch.delenv("TUTOR_CONCENTRAZIONE", raising=False)
+    monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(p, "_ring", lambda *a: None)
+    p.save_options(studio=0.01, pausa=60)
+    p.start()
+    for _ in range(40):
+        if p.current()["fase"] == "pausa":
+            break
+        time.sleep(0.1)
+    assert p.current()["fase"] == "pausa"
+    p.stop()

@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore, pomodoro
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -2830,7 +2830,7 @@ def focus_live(eid: int):
             st.markdown("### Il puntino segue i tuoi occhi\nGuarda in vari punti dello schermo, anche girando un po' la testa. Diventa arancione quando guardi fuori.")
             st.button("Chiudi", on_click=focus_send, args=("fine",))
         else:
-            title = {"pausa": "In pausa", "lontano": "In pausa: non ti vedo da un po'"}.get(phase) or \
+            title = {"pausa": "Pausa del pomodoro" if pomodoro.in_break() else "In pausa", "lontano": "In pausa: non ti vedo da un po'"}.get(phase) or \
                 ("Stai ripetendo a voce" if s.get("registra") else "Concentrato" if s["concentrato"] else "Ti sei distratto")
             icon = "pause_circle" if phase != "attivo" else "mic" if s.get("registra") else "visibility" if s["concentrato"] else "visibility_off"
             why = concentrazione.REASONS.get(s.get("motivo"), "") if phase == "attivo" and not s["concentrato"] else ""
@@ -3035,15 +3035,111 @@ def focus_timeline(rows: list[dict]):
         .properties(height=130), width="stretch")
 
 
+# ================================================================ pomodori
+def page_pomodoro(ex):
+    head("Pomodoro", "Studio e pause a tempo. Il conto va avanti anche se cambi pagina o passi a un'altra app, e un suono ti avvisa quando si cambia.")
+    pomo_live(ex["id"])
+    pomo_options()
+    pomo_stats()
+
+
+@st.fragment(run_every=1)
+def pomo_live(eid: int):
+    s, o, ss = pomodoro.current(), pomodoro.options(), st.session_state
+    now = (s["fase"], s["in_pausa"]) if s else None
+    if ss.get("pomo_seen", now) != now:                     # si aggiornano anche le statistiche sotto
+        ss["pomo_seen"] = now
+        st.rerun(scope="app")
+    ss["pomo_seen"] = now
+    with st.container(key="vetro_pomodoro", border=True):
+        if not s:
+            a, b = st.columns([3, 1.2], vertical_alignment="center")
+            a.markdown(f"### Pronto a studiare?\n{o['studio']} minuti di studio, {o['pausa']} di pausa. "
+                       f"Ogni {o['ogni']} pomodori la pausa è di {o['lunga']} minuti.")
+            b.button("Inizia", type="primary", icon=":material/play_arrow:", width="stretch", on_click=pomodoro.start, args=(eid,))
+            return
+        study, ready = s["fase"] == "studio", s["fase"] == "pronto"
+        icon = "pause_circle" if s["in_pausa"] else "menu_book" if study else "notifications_active" if ready else "coffee"
+        st.markdown(f"### :material/{icon}: {pomodoro.NAMES[s['fase']]}" + (" · fermo" if s["in_pausa"] else ""))
+        if ready:
+            st.markdown("Quando sei pronto fai partire il prossimo pomodoro.")
+        else:
+            st.markdown(f"<div class='orologio'>{fmt_clock(s['resta'] + 0.99)}</div>", unsafe_allow_html=True)
+            st.progress(min(1.0, max(0.0, 1 - s["resta"] / s["durata"])))
+        st.caption(f"Pomodoro {min(s['fatti'] + 1, o['ogni'])} di {o['ogni']}" if study or ready else f"{s['fatti']} di {o['ogni']} pomodori fatti, poi la pausa lunga"
+                   if s["fase"] == "pausa" else "Giro completato: alzati, bevi, guarda lontano.")
+        a, b, c = st.columns(3)
+        if ready:
+            a.button("Comincia", type="primary", icon=":material/play_arrow:", width="stretch", on_click=pomodoro.skip)
+        elif s["in_pausa"]:
+            a.button("Riprendi", type="primary", icon=":material/play_arrow:", width="stretch", on_click=pomodoro.resume)
+        else:
+            a.button("Ferma", icon=":material/pause:", width="stretch", on_click=pomodoro.pause)
+        if not ready:
+            b.button("Vai alla pausa" if study else "Torna a studiare", icon=":material/skip_next:", width="stretch", on_click=pomodoro.skip,
+                     help="Il pomodoro interrotto non conta come completo, i minuti studiati sì." if study else None)
+        c.button("Termina", icon=":material/stop:", width="stretch", on_click=pomodoro.stop)
+
+
+@st.fragment(run_every=1)
+def pomo_side():
+    """Il conto nel menu, in tutte le altre pagine."""
+    s = pomodoro.current()
+    if not s:
+        return
+    with st.container(key="vetro_pomo_menu", border=True):
+        a, b = st.columns([3, 1], vertical_alignment="center")
+        name = pomodoro.NAMES[s["fase"]]
+        a.markdown(f"**{name}**" if s["fase"] == "pronto" else f"**{fmt_clock(s['resta'] + 0.99)}** · {name}{' (fermo)' if s['in_pausa'] else ''}")
+        act, icon, tip = (pomodoro.skip, "play_arrow", "Comincia il prossimo pomodoro") if s["fase"] == "pronto" else \
+            (pomodoro.resume, "play_arrow", "Riprendi") if s["in_pausa"] else (pomodoro.pause, "pause", "Ferma il conto")
+        b.button("", icon=f":material/{icon}:", key="pomo_side_btn", help=tip, width="stretch", on_click=act)
+
+
+def pomo_options():
+    o = pomodoro.options()
+
+    def number(col, label: str, name: str, low: int, high: int, **kw):
+        key = f"po_{name}"
+        col.number_input(label, low, high, int(o[name]), key=key, on_change=lambda: pomodoro.save_options(**{name: st.session_state[key]}), **kw)
+    st.subheader("Durate")
+    with st.container(key="vetro_durate", border=True):
+        c = st.columns(4)
+        number(c[0], "Studio (minuti)", "studio", 1, 180, step=5)
+        number(c[1], "Pausa (minuti)", "pausa", 1, 60)
+        number(c[2], "Pausa lunga (minuti)", "lunga", 1, 120, step=5)
+        number(c[3], "Pausa lunga ogni", "ogni", 2, 12, help="Dopo quanti pomodori arriva la pausa lunga.")
+        for name, label, tip in (("da_solo", "Dopo la pausa ricomincia da solo", "Se è spento, a fine pausa il conto aspetta che tu prema «Comincia»."),
+                                 ("suono", "Suono a ogni cambio", None)):
+            st.toggle(label, o[name], key=f"po_{name}", help=tip, on_change=lambda n=name: pomodoro.save_options(**{n: st.session_state[f"po_{n}"]}))
+    st.caption("Le nuove durate valgono dalla fase successiva." + (" Se hai una sessione di «Concentrazione» aperta, nelle pause si ferma anche quella: "
+               "webcam spenta, nessun avviso, e il tempo non conta come distrazione. Riparte con lo studio." if concentrazione.available() else ""))
+
+
+def pomo_stats():
+    rows = pomodoro.by_day(today())
+    st.subheader("Quanto hai studiato")
+    c = st.columns(3)
+    c[0].metric("Pomodori oggi", rows[-1]["pomodori"])
+    c[1].metric("Studio oggi", fmt_span(rows[-1]["secondi"]))
+    c[2].metric("Ultimi 7 giorni", fmt_span(sum(r["secondi"] for r in rows)))
+    if any(r["secondi"] for r in rows):
+        import altair as alt
+        df = pd.DataFrame([{"giorno": r["giorno"].strftime("%d/%m"), "minuti": r["secondi"] / 60, "tempo": fmt_span(r["secondi"]), "pomodori": r["pomodori"]} for r in rows])
+        st.altair_chart(alt.Chart(df).mark_bar(size=26, color=FOCUS_COLORS["Concentrato"]).encode(
+            x=alt.X("giorno:N", title=None, sort=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("minuti:Q", title="minuti al giorno"),
+            tooltip=["giorno:N", "tempo:N", "pomodori:Q"]).properties(height=220), width="stretch")
+
+
 # ======================================================================== navigazione
-EXAM_PAGES = {"Oggi": page_today, "Ripeti": page_repeat, "Errori": page_mistakes, "Simulazione d'esame": page_oral,
+EXAM_PAGES = {"Oggi": page_today, "Ripeti": page_repeat, "Pomodoro": page_pomodoro, "Errori": page_mistakes, "Simulazione d'esame": page_oral,
               "Piano": page_plan, "Argomenti": page_topics, "Domande d'esame": page_asked, "Scheda finale": page_sheets,
               "Statistiche": page_stats, "Simulatore": page_simulator, "Tutti gli esami": lambda ex: page_all(), "Opzioni": page_options}
 if sys.platform == "darwin" or concentrazione.available():      # la webcam la usa solo l'app per Mac
     EXAM_PAGES["Concentrazione"] = lambda ex: page_focus(ex)
 OTHER_PAGES = {"Nuovo esame": lambda ex: page_new_exam(), "Consumo token": lambda ex: page_tokens(), "DeepSeek": page_deepseek,
                "Guida iniziale": lambda ex: page_guide(ex)}
-MENU = {"Studio": {"Oggi": "today", "Ripeti": "mic", "Errori": "healing", "Simulazione d'esame": "school", "Concentrazione": "visibility"},
+MENU = {"Studio": {"Oggi": "today", "Ripeti": "mic", "Errori": "healing", "Simulazione d'esame": "school", "Pomodoro": "timer", "Concentrazione": "visibility"},
         "Preparazione": {"Piano": "calendar_month", "Argomenti": "library_books", "Domande d'esame": "quiz", "Scheda finale": "description"},
         "Andamento": {"Statistiche": "trending_up", "Simulatore": "science", "Tutti gli esami": "explore"},
         "Impostazioni": {"Opzioni": "tune", "Nuovo esame": "add_circle", "Consumo token": "toll", "DeepSeek": "smart_toy", "Guida iniziale": "rocket_launch"}}
@@ -3093,6 +3189,8 @@ with st.sidebar:
         st.session_state["page"] = pages[0] if ex or deepseek.setting("guida_fatta") else "Guida iniziale"
     page = st.session_state["page"]
     menu(pages, page, {"Errori": len(mistakes.queue(con, ex["id"], today()))} if ex else {})
+    if page != "Pomodoro" and pomodoro.current():
+        pomo_side()
     st.divider()
     cm = deepseek.current_model()
     st.caption(("DeepSeek V4.1 Flash" if cm == "deepseek-flash" else cm) + f"  \nWhisper: {model_name()}"

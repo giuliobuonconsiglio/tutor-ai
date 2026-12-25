@@ -132,3 +132,8 @@ html.mac [data-testid="stMainBlockContainer"] { padding-top: 2.6rem; }
 
 /* un modulo dentro un riquadro non ha bisogno di un secondo riquadro */
 [class*="st-key-vetro"] [data-testid="stForm"] { background: transparent; border: 0; box-shadow: none; padding: 0; }
+
+/* pomodoro: cifre a larghezza fissa, così il conto non balla */
+.orologio { font-size: 4.2rem; line-height: 1.1; font-weight: 650; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.st-key-vetro_pomo_menu { padding: 0.45rem 0.7rem; }
+.st-key-vetro_pomo_menu p { margin: 0; font-size: 0.86rem; font-variant-numeric: tabular-nums; }

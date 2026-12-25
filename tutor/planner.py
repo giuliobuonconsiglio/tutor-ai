@@ -1025,6 +1025,7 @@ def make_plan(exam_name: str, profile: str, topics: list[dict], today: date, exa
     plan = deepseek.json_call(PLAN_SYSTEM, user, validate=lambda d: _validate_plan(d, ids, today, exam, opts),
                               cli=cli, max_tokens=16000, purpose="piano di studio", detail=exam_name)
     have = {a["id"] for a in plan["argomenti"]}
+    proposed = {a["id"]: a["priorita"] for a in plan["argomenti"]}
     plan["argomenti"] += [a for a in fb["argomenti"] if a["id"] not in have]
     # DeepSeek decide ordine e priorità; le date seguono il ritmo scelto dallo studente e il calendario
     pos = {t["id"]: i for i, t in enumerate(topics)}
@@ -1040,7 +1041,10 @@ def make_plan(exam_name: str, profile: str, topics: list[dict], today: date, exa
     dates, _ = distribute([{"id": a["id"], "minuti": mins.get(a["id"], 0)} for a in plan["argomenti"]], today, exam, opts)
     for a in plan["argomenti"]:
         a["data_studio"] = dates[a["id"]]
-        a["priorita"] = fixed.get(a["id"], a["priorita"])
+        if a["id"] in fixed:
+            if not weigh:                     # la proposta di DeepSeek resta da parte, per il confronto
+                a["predefinita"] = proposed.get(a["id"])
+            a["priorita"] = fixed[a["id"]]
     return plan
 
 

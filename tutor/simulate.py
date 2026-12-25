@@ -34,6 +34,7 @@ class SimCard:
     rev_min: float
     pages: float = 0.0
     priority: str = "media"
+    planned: date | None = None    # giorno fissato per lo studio iniziale (altrimenti vale new_per_day)
 
 
 def _dt(d: date) -> datetime:
@@ -63,7 +64,10 @@ def _pick(probs: dict[int, float], rnd: random.Random) -> int:
 
 def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: float, max_reviews: int,
         retention: float, max_interval: int, use_calendar: bool = True, runs: int = 8, seed: int = 1,
-        first_probs=None, recall_probs=None, exam: date | None = None) -> list[dict]:
+        first_probs=None, recall_probs=None, exam: date | None = None,
+        recall: dict[int, float] | None = None) -> list[dict]:
+    """recall: se dato, ci scrive id → ricordo medio nell'ultimo giorno (0 = mai studiato) e gli esiti di ogni argomento
+    non dipendono dagli altri, così due piani diversi si confrontano a parità di fortuna."""
     first_probs = first_probs or DEFAULT_FIRST
     recall_probs = recall_probs or DEFAULT_RECALL
     base = dict(opts, ritenzione_desiderata=retention)
@@ -77,7 +81,8 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
             "minuti": 0.0, "p_nuove": 0.0, "p_ripasso": 0.0, "memorizzati": 0.0, "studiati": 0.0} for i in range(days)]
     for k in range(runs):
         rnd = random.Random(seed + k)
-        deck = [SimCard(c.cid, Card.from_dict(c.card.to_dict()) if c.card else None, c.due, c.new_min, c.rev_min, c.pages, c.priority)
+        own = {c.cid: random.Random(f"{seed + k}/{c.cid}") for c in cards} if recall is not None else {}
+        deck = [SimCard(c.cid, Card.from_dict(c.card.to_dict()) if c.card else None, c.due, c.new_min, c.rev_min, c.pages, c.priority, c.planned)
                 for c in cards]
         acc = 0.0
         load = Counter(c.due for c in deck if c.due)
@@ -86,7 +91,8 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
             """Ripete l'argomento e fissa il ripasso successivo come fa l'app (srs.review)."""
             if c.due:
                 load[c.due] -= 1
-            c.card, _ = scheds.get(c.priority, sched).review_card(c.card or Card(), Rating(rating), _dt(d))
+            # card_id esplicito: senza, fsrs aspetta un millisecondo per ogni carta nuova
+            c.card, _ = scheds.get(c.priority, sched).review_card(c.card or Card(card_id=abs(c.cid)), Rating(rating), _dt(d))
             due = d + timedelta(days=1) if rating == 1 else c.card.due.date()
             c.due = agenda.place(due, d, exam, cal, load, (due - d).days)
             load[c.due] += 1
@@ -100,25 +106,33 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
                 due = sorted((c for c in deck if c.card and c.due and c.due <= d), key=lambda c: (first.get(c.priority, 1), c.due))
                 for c in due[:max(1, round(max_reviews * f))]:
                     r = sched.get_card_retrievability(c.card, _dt(d))
-                    rating = _pick(recall_probs, rnd) if rnd.random() < r else 1
+                    luck = own.get(c.cid, rnd)
+                    rating = _pick(recall_probs, luck) if luck.random() < r else 1
                     review(c, rating, d)
                     row["ripassi"] += 1 / runs
                     row["dimenticati"] += (rating == 1) / runs
                     row["minuti"] += c.rev_min / runs
                     row["p_ripasso"] += c.pages / runs
                 acc += new_per_day * f
-                for c in [c for c in deck if c.card is None][:int(acc + 1e-9)]:
-                    rating = _pick(first_probs, rnd)
+                fixed = [c for c in deck if c.card is None and c.planned and c.planned <= d]
+                acc += len(fixed)
+                for c in fixed + [c for c in deck if c.card is None and not c.planned][:int(acc - len(fixed) + 1e-9)]:
+                    rating = _pick(first_probs, own.get(c.cid, rnd))
                     review(c, rating, d)
                     acc -= 1
                     row["nuovi"] += 1 / runs
                     row["minuti"] += c.new_min / runs
                     row["p_nuove"] += c.pages / runs
                 acc = min(acc, 1.0)
+            if recall is not None and i < days - 1:       # nel confronto serve solo l'ultimo giorno
+                continue
             studied = [c for c in deck if c.card]
             row["memorizzati"] += sum(sched.get_card_retrievability(c.card, _dt(d))
                                       for c in studied) / runs
             row["studiati"] += len(studied) / runs
+        for c in deck if recall is not None else []:
+            r = sched.get_card_retrievability(c.card, _dt(start + timedelta(days=days - 1))) if c.card else 0.0
+            recall[c.cid] = recall.get(c.cid, 0.0) + r / runs
     return out
 
 

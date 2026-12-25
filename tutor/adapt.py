@@ -79,6 +79,9 @@ def priorities_changed(con, eid: int, ids: set[int], today: date | None = None) 
 
 def set_priority(con, eid: int, cid: int, priority: str, today: date | None = None) -> dict | None:
     """Priorità scelta dallo studente: da qui in poi né DeepSeek né le domande d'esame la cambiano."""
+    c = db.chapter(con, cid)
+    if not c["priority_set"]:              # quella predefinita resta da parte, per il confronto (confronto.py)
+        db.update_chapter(con, cid, priority_auto=c["priority"])
     db.update_chapter(con, cid, priority=priority, priority_set=1)
     return priorities_changed(con, eid, {cid}, today)
 

@@ -905,9 +905,14 @@ def page_repeat(ex):
     path = save_audio(audio, f"ch{cid}")
     with st.status("Analisi in corso…", expanded=True) as status:
         st.write("Trascrizione con Whisper (la prima volta scarica il modello)…")
-        tr = transcribe(path)
+        try:
+            tr = transcribe(path)
+        except Exception as e:
+            status.update(label="Trascrizione non riuscita", state="error", expanded=True)
+            st.error(f"Non riesco a trascrivere la registrazione: {e}")
+            return
         if not tr.words:
-            status.update(label="Nessun parlato riconosciuto", state="error")
+            status.update(label="Nessun parlato riconosciuto: controlla il microfono e riprova", state="error")
             return
         m = fluency.compute(tr).to_dict()
         ann = fluency.annotate(tr)
@@ -916,8 +921,8 @@ def page_repeat(ex):
             ev = evaluate.evaluate(ch["title"], ch["text"], ann, m, ex["profile"], ex["name"], RUBRIC,
                                    notes=asked.notes(asked.listing(con, ex["id"], cid)))
         except Exception as e:
-            status.update(label="Errore nella valutazione", state="error")
-            st.error(str(e))
+            status.update(label="Valutazione non riuscita: puoi premere di nuovo «Analizza la ripetizione»", state="error", expanded=True)
+            st.error(deepseek.explain_error(e))
             st.text_area("Trascrizione", ann, height=200)
             return
         sid = db.add_session(con, cid, path, tr.to_dict(), ann, m, ev)

@@ -2,6 +2,7 @@
 
 Lo lancia tutor/lettore.py come programma a parte, con il Python del componente facoltativo: qui non si importa niente del tutor.
   lettura_docling.py --prepara MODELLI
+  lettura_docling.py --controlla MODELLI
   lettura_docling.py MODELLI FILE USCITA.json [PAGINE_SCANSIONATE]     (pagine da 1, separate da virgole)
 Sullo stdout: «PAGINE fatte totale». In USCITA: {"pagine": [{"testo", "tabelle"}, …]}, una voce per pagina o diapositiva.
 """
@@ -83,10 +84,30 @@ def read_pptx(path: Path) -> list[dict]:
     return [page_text(doc, p) for p in sorted(doc.pages)]
 
 
+def check(models: Path):
+    """Legge davvero una pagina con una tabella, come scansione e come PDF normale: se manca qualcosa il componente non va attivato."""
+    from tempfile import TemporaryDirectory
+    from PIL import Image, ImageDraw, ImageFont
+    page = Image.new("RGB", (1240, 1754), "white")
+    draw, font = ImageDraw.Draw(page), ImageFont.load_default(28)
+    for r in range(4):
+        for c in range(3):
+            draw.rectangle((120 + 340 * c, 300 + 70 * r, 460 + 340 * c, 370 + 70 * r), outline="black", width=2)
+            draw.text((140 + 340 * c, 316 + 70 * r), ("Sede", "Deficit", "Segni")[c] if r == 0 else "Emiparesi", "black", font)
+    with TemporaryDirectory() as t:
+        path = Path(t) / "prova.pdf"
+        page.save(path, resolution=150)
+        read_pdf(models, path, set())           # si ferma con un errore se non riesce
+        if "Emiparesi" not in read_pdf(models, path, {1})[0]["testo"]:
+            raise SystemExit("La prova di lettura non ha riconosciuto il testo")
+
+
 def main(args: list[str]):
     if args[0] == "--prepara":
         return prepare(Path(args[1]))
     os.environ["HF_HUB_OFFLINE"] = "1"          # da qui in poi non si collega a niente: le sbobine restano sul computer
+    if args[0] == "--controlla":
+        return check(Path(args[1]))
     models, path, dest = (Path(a) for a in args[:3])
     pages = read_pptx(path) if path.suffix.lower() == ".pptx" else read_pdf(models, path, {int(p) for p in args[3].split(",") if p})
     tmp = dest.with_suffix(".tmp")

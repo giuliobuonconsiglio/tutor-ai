@@ -86,6 +86,8 @@ def install(progress: Callable[[float, str], None] = lambda f, t: None):
           "--disable-pip-version-check", "-r", LOCK], pip, "a")
     progress(0.8, "Scarico i modelli che riconoscono la pagina…")
     _run([PYTHON, "-I", SCRIPT, "--prepara", MODELS], mode="a")
+    progress(0.9, "Provo a leggere una pagina…")
+    _run([PYTHON, "-I", SCRIPT, "--controlla", MODELS], mode="a")
     READY.write_text(_stamp())
 
 

@@ -213,7 +213,7 @@ def professor_questions(ex: dict, ch: dict, ev: dict, sid: int):
 def rating_buttons(ex: dict, ch: dict, suggested: int | None, session_id: int | None, score: float | None,
                    key: str):
     """I quattro tasti di Anki con l'intervallo che ne risulterebbe."""
-    opts, exam_d = ex["options"], ex["exam_date_d"]
+    opts, exam_d = srs.for_priority(ex["options"], ch["priority"]), ex["exam_date_d"]
     load = db.due_load(con, ex["id"])
     prev = srs.preview(ch["card_json"], today(), opts, exam_d, load)
     if suggested:
@@ -226,7 +226,8 @@ def rating_buttons(ex: dict, ch: dict, suggested: int | None, session_id: int | 
 
 
 def do_rate(ex, ch, r, session_id, score):
-    card, due = srs.review(ch["card_json"], r, today(), ex["options"], ex["exam_date_d"], db.due_load(con, ex["id"]))
+    card, due = srs.review(ch["card_json"], r, today(), srs.for_priority(ex["options"], ch["priority"]), ex["exam_date_d"],
+                           db.due_load(con, ex["id"]))
     db.apply_rating(con, session_id, ch["id"], r, card, due, score)
     st.session_state.pop("pending", None)
     st.session_state["last_done"] = f"«{ch['title']}» → {srs.RATINGS[r]}: prossimo ripasso {due.strftime('%d/%m/%Y')}"
@@ -761,7 +762,8 @@ def build_plan(eid: int, use_ai: bool):
     if not chs or not ex["exam_date_d"]:
         return
     topics = [{"id": c["id"], "titolo": c["title"], "parole": planner.words(c["text"]), "pagine": c.get("pages"),
-               "minuti": planner.est_minutes(c["text"]), "anteprima": c["text"][:250]} for c in chs]
+               "minuti": planner.est_minutes(c["text"]), "anteprima": c["text"][:250],
+               "priorita": c["priority"], "fissa": bool(c["priority_set"])} for c in chs]
     try:
         plan = planner.make_plan(ex["name"], ex["profile"], topics, today(), ex["exam_date_d"], ex["options"],
                                  use_ai=use_ai)
@@ -773,6 +775,7 @@ def build_plan(eid: int, use_ai: bool):
     for a in plan["argomenti"]:
         db.update_chapter(con, a["id"], planned_date=a["data_studio"], priority=a["priorita"], note=a.get("nota", ""))
     opts = dict(ex["options"], ultimo_adattamento=today().isoformat())
+    opts.pop("date_prima", None)       # le date di prima del peso delle priorità non valgono più
     db.update_exam(con, eid, plan=plan, options=opts)
     if opts.get("combinato"):          # le date restano quelle del piano combinato, in accordo con gli altri esami
         multi.replan(con, today())
@@ -864,6 +867,7 @@ def page_repeat(ex):
     a1.caption(info)
     if a2.button(":material/info: Info", key="info_rep"):
         card_info_dialog(cid)
+    priority_control(ex, ch, f"pr_rip{cid}", label="visible")
     hide = ex["options"]["nascondi_sbobina_nei_ripassi"] and not new
     with st.expander(":material/description: Sbobina" + (" (chiudila prima di registrare!)" if new else ""), expanded=new and not st.session_state.get("pending")):
         if not hide or st.checkbox("Mostra comunque", key=f"show{cid}"):
@@ -952,9 +956,10 @@ def page_plan(ex):
         elif n_new and ex["exam_date_d"]:
             pace_feedback(n_new, ex["exam_date_d"], ex["options"],
                           pages=sum(planner.page_count(c) for c in chs if c["due"] is None and not c["suspended"]))
-    st.subheader("Argomenti")
     cnt = asked.counts(con, ex["id"])
-    df = pd.DataFrame([{"id": c["id"], "Argomento": c["title"], "Pagine": c.get("pages"), "Priorità": c["priority"],
+    priority_editor(ex, chs, cnt)
+    st.subheader("Argomenti")
+    df = pd.DataFrame([{"id": c["id"], "Argomento": c["title"], "Pagine": c.get("pages"),
                         **({"Chiesto": cnt.get(c["id"], 0)} if cnt else {}),
                         "Studio iniziale": date.fromisoformat(c["planned_date"]) if c["planned_date"] else None,
                         "Prossimo ripasso": fmt_date(c["due"], "non ancora studiato"),
@@ -963,13 +968,12 @@ def page_plan(ex):
         return
     ed = st.data_editor(df, hide_index=True, width="stretch", disabled=["id", "Argomento", "Pagine", "Chiesto", "Prossimo ripasso"],
                         column_config={"id": None, "Chiesto": st.column_config.NumberColumn(help="Volte chiesto all'esame, da «Domande d'esame»"),
-                                       "Priorità": st.column_config.SelectboxColumn(options=["alta", "media", "bassa"]),
                                        "Studio iniziale": st.column_config.DateColumn(format="DD/MM/YYYY")})
     c1, c2 = st.columns(2)
     if c1.button("Salva modifiche al piano"):
         for _, r in ed.iterrows():
             d = r["Studio iniziale"]
-            db.update_chapter(con, int(r["id"]), priority=r["Priorità"], note=r["Nota"] or "",
+            db.update_chapter(con, int(r["id"]), note=r["Nota"] or "",
                               planned_date=pd.Timestamp(d).date().isoformat() if pd.notna(d) else None)
         st.success("Piano aggiornato.")
         st.rerun()
@@ -979,6 +983,60 @@ def page_plan(ex):
         st.rerun()
     plan_hints_editor(ex)
     plan_management(ex)
+
+
+PRIORITY_LABEL = {"alta": "Alta", "media": "Media", "bassa": "Bassa"}
+
+
+def moved_text(r: dict | None) -> str:
+    return "" if not r else f" Piano aggiornato: {r['nuovi_spostati']} argomenti nuovi e {r['ripassi_spostati']} ripassi spostati."
+
+
+def priority_control(ex: dict, ch: dict, key: str, label: str = "collapsed"):
+    """Alta / Media / Bassa, salvata al clic."""
+    ss = st.session_state
+
+    def save():
+        if ss[key] and ss[key] != ch["priority"]:
+            r = adapt.set_priority(con, ex["id"], ch["id"], ss[key], today())
+            st.toast(f"«{ch['title']}»: priorità {ss[key]}." + moved_text(r))
+    ss[key] = ch["priority"]
+    st.segmented_control("Priorità", list(PRIORITY_LABEL), format_func=PRIORITY_LABEL.get, key=key, label_visibility=label,
+                         required=True, on_change=save)
+
+
+def priority_editor(ex: dict, chs: list[dict], cnt: dict[int, int]):
+    ss, eid = st.session_state, ex["id"]
+    if not chs:
+        return
+    st.subheader("Priorità")
+    with st.container(border=True, key="vetro_priorita"):
+        st.caption("Metti ad alta gli argomenti molto chiesti all'esame e a bassa quelli chiesti poco. Quelle che scegli tu restano: "
+                   "non le cambiano né il piano rigenerato né le domande d'esame.")
+        on = bool(ex["options"].get("priorita_nel_piano"))
+
+        def switch():
+            r = adapt.weigh(con, eid, ss[f"pr_on{eid}"], today())
+            ss["last_done"] = ("Ora le priorità contano nel piano." if ss[f"pr_on{eid}"] else "Le priorità non contano più nel piano.") \
+                + moved_text(r)
+        ss[f"pr_on{eid}"] = on
+        st.toggle("Fai contare le priorità nel piano", key=f"pr_on{eid}", on_change=switch)
+        st.caption("Dentro ogni materia studi prima gli argomenti ad alta priorità; poi li ripassi più spesso, e quelli a bassa più di rado."
+                   if on else "Spento: date e ripassi non dipendono dalle priorità. Nella simulazione d'esame gli argomenti "
+                              "ad alta priorità escono comunque più spesso.")
+        groups = oral.by_subject(chs)
+        subj = next(iter(groups))
+        if len(groups) > 1:
+            subj = st.segmented_control("Materia", list(groups), default=subj, format_func=lambda s: s or "Altri argomenti",
+                                        key=f"pr_subj{eid}", required=True, label_visibility="collapsed")
+        with st.container(height=420, border=False):
+            for c in groups[subj]:
+                a, b = st.columns([3, 2], vertical_alignment="center")
+                n = cnt.get(c["id"], 0)
+                info = ([f"chiesto {n} {'volta' if n == 1 else 'volte'}"] if n else []) + (["scelta da te"] if c["priority_set"] else [])
+                a.markdown(c["title"].split(" · ", 1)[-1] + (f"  \n:small[:gray[{' · '.join(info)}]]" if info else ""))
+                with b:
+                    priority_control(ex, c, f"pr{c['id']}")
 
 
 def plan_management(ex):
@@ -1605,14 +1663,14 @@ def page_simulator(ex):
     avg_pag = sum(planner.page_count(c) for c in chs) / len(chs) if chs else 5
     if go:
         from fsrs import Card
-        new = sorted([c for c in chs if not c["card_json"]],
+        new = sorted([c for c in chs if not c["card_json"]],      # la data prevista tiene già conto delle priorità
                      key=lambda c: (c["planned_date"] or "9999", planner.PRIORITY_RANK.get(c["priority"], 1), c["order_idx"]))
         cards = [simulate.SimCard(c["id"], Card.from_json(c["card_json"]),
                                   date.fromisoformat(c["due"]) if c["due"] else today(),
-                                  planner.est_minutes(c["text"]), planner.review_minutes(c["text"]), planner.page_count(c))
+                                  planner.est_minutes(c["text"]), planner.review_minutes(c["text"]), planner.page_count(c), c["priority"])
                  for c in chs if c["card_json"]]
         cards += [simulate.SimCard(c["id"], None, None, planner.est_minutes(c["text"]), planner.review_minutes(c["text"]),
-                                   planner.page_count(c))
+                                   planner.page_count(c), c["priority"])
                   for c in new]
         cards += [simulate.SimCard(-i, None, None, avg_new, avg_rev, avg_pag) for i in range(1, int(extra) + 1)]
         with st.spinner("Simulo…"):
@@ -1911,7 +1969,8 @@ def oral_result(ex, o: dict, by: dict):
                 ch = db.chapter(con, t["cid"])
                 if ch:
                     r = rs[t["cid"]]
-                    card, due = srs.review(ch["card_json"], r, today(), ex["options"], ex["exam_date_d"], db.due_load(con, ex["id"]))
+                    card, due = srs.review(ch["card_json"], r, today(), srs.for_priority(ex["options"], ch["priority"]),
+                                           ex["exam_date_d"], db.due_load(con, ex["id"]))
                     db.apply_rating(con, None, ch["id"], r, card, due, t["ev"]["totale"])
             db.update_oral(con, o["id"], applied=1)
             st.session_state["last_done"] = "Ripassi aggiornati con i risultati della simulazione."
@@ -2066,7 +2125,7 @@ def page_asked(ex):
     ss, eid = st.session_state, ex["id"]
     head("Domande d'esame")
     st.caption("Incolla le domande raccolte dai colleghi, anche in disordine: l'app le separa, le collega ai capitoli e alza la "
-               "priorità di quelli più chiesti. Il commissario le usa nelle ripetizioni e nella simulazione d'esame.")
+               "priorità di quelli più chiesti, tranne quelle che hai scelto tu. Il commissario le usa nelle ripetizioni e nella simulazione d'esame.")
     if msg := ss.pop("last_done", None):
         st.success(msg)
     chs = db.chapters(con, eid)
@@ -2091,6 +2150,7 @@ def page_asked(ex):
                     else:
                         n = asked.save(con, eid, full, found)
                         up = asked.raise_priorities(con, eid)
+                        adapt.priorities_changed(con, eid, {c["id"] for c in up}, today())
                         lost = sum(1 for q in found if not q["chapter_id"])
                         ss["last_done"] = (
                             f"{len(found)} domande lette, {n} nuove." + (f" {lost} senza capitolo: assegnale nella tabella." if lost else "")
@@ -2149,6 +2209,7 @@ def page_asked(ex):
                 asked.update(con, int(r["id"]), question=(r["Domanda"] or "").strip() or old["question"],
                              times=int(r["Volte"]) if pd.notna(r["Volte"]) else 1, chapter_id=cid)
         up = asked.raise_priorities(con, eid)
+        adapt.priorities_changed(con, eid, {c["id"] for c in up}, today())
         ss["last_done"] = "Modifiche salvate." + (" Priorità alzata: " + "; ".join(c["title"] for c in up) + "." if up else "")
         ss["as_ed"] = ss.get("as_ed", 0) + 1
         st.rerun()

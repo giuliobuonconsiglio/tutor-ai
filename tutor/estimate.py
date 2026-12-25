@@ -53,12 +53,13 @@ def exam_tokens(chapters: list[dict], exam_date: date | None, opts: dict, today:
         if c.get("suspended"):
             continue
         words = len(c["text"].split())
+        o = srs.for_priority(opts, c.get("priority"))
         text_tok = words * TOKENS_PER_WORD
         start = date.fromisoformat(c["planned_date"]) if c.get("planned_date") else today
         if c.get("due"):  # già in ripasso: contano solo i ripassi rimanenti
-            n = max(0, reps_until_exam(max(date.fromisoformat(c["due"]), today), exam, opts))
+            n = max(0, reps_until_exam(max(date.fromisoformat(c["due"]), today), exam, o))
         else:
-            n = reps_until_exam(max(start, today), exam, opts)
+            n = reps_until_exam(max(start, today), exam, o)
         n = n * MARGIN
         n_evals += n
         hit += n * SYSTEM_RUBRIC_TOKENS

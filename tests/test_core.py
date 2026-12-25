@@ -1581,3 +1581,88 @@ def test_docx_tables_and_local_index_keep_tables():
     text = text_extract.extract("a.docx", buf.getvalue())
     assert text == "Prima\n\n|Sede|Deficit|\n|-|-|\n|Media|Emiparesi|\n\nDopo"
     assert planner.local_index("a.docx", text)[0]["testo"] == text
+
+
+def test_priorities_count_only_if_chosen(tmp_path):
+    from tutor import adapt, asked, multi
+    con = db.connect(tmp_path / "t.db")
+    t = date(2026, 1, 5)
+    eid = db.add_exam(con, "E", t + timedelta(days=40), "clinico", {"nuovi_al_giorno": 1, "fuzz": False})
+    ids = [db.add_chapter(con, eid, n, "x " * 500, i) for i, n in enumerate(["M · A", "M · B", "M · C", "N · D", "N · E"])]
+    adapt.adapt(con, eid, t)
+    dates = lambda: [db.chapter(con, i)["planned_date"] for i in ids]  # noqa: E731
+    before = dates()
+    assert before == sorted(before)
+    # spenta: cambiare priorità non sposta nulla, neanche riadattando
+    assert adapt.set_priority(con, eid, ids[2], "alta", t) is None and adapt.set_priority(con, eid, ids[4], "alta", t) is None
+    adapt.set_priority(con, eid, ids[0], "bassa", t)
+    adapt.adapt(con, eid, t)
+    assert dates() == before
+    # accesa: prima le alte, ma dentro la stessa materia; spenta di nuovo torna com'era
+    adapt.weigh(con, eid, True, t)
+    order = lambda: sorted(range(5), key=lambda k: dates()[k])  # noqa: E731
+    assert order() == [2, 1, 0, 4, 3]
+    adapt.set_priority(con, eid, ids[1], "alta", t)
+    assert order() == [1, 2, 0, 4, 3]
+    assert [x.id for x in multi.load_exam(con, db.exam(con, eid)).topics] == [ids[k] for k in order()]
+    adapt.weigh(con, eid, False, t)
+    assert dates() == before
+    # anche con l'ordine scelto da DeepSeek invece di quello delle sbobine
+    db.update_exam(con, eid, options=dict(db.exam(con, eid)["options"], ordine_sbobine=False))
+    for i, d in zip(ids, reversed(before)):
+        db.update_chapter(con, i, planned_date=d)
+    adapt.set_priority(con, eid, ids[4], "bassa", t)
+    mine = dates()
+    adapt.weigh(con, eid, True, t)
+    assert dates() != mine
+    adapt.weigh(con, eid, False, t)
+    assert dates() == mine
+    # le priorità scelte a mano non si alzano da sole
+    assert ids[0] not in asked.new_priorities(db.chapters(con, eid), {ids[0]: 9, ids[3]: 9})
+
+
+def test_priorities_move_reviews_and_queue(tmp_path):
+    from tutor import adapt
+    con = db.connect(tmp_path / "t.db")
+    t = date(2026, 1, 5)
+    opts = {**db.DEFAULT_OPTIONS, "fuzz": False, "max_ripassi_al_giorno": 1, "ritenzione_desiderata": 0.85,
+            "livelli_settimana": {str(i): "normale" for i in range(7)}}
+    eid = db.add_exam(con, "E", t + timedelta(days=200), "clinico", opts)
+    card = None
+    day = t - timedelta(days=30)
+    for _ in range(3):
+        card, day = srs.review(card, 3, day, opts)
+    last = date.fromisoformat(json.loads(card)["last_review"][:10])
+    assert srs.reschedule(card, day, last, opts)[1] == day              # stessa ritenzione: stessa data di FSRS
+    ids = [db.add_chapter(con, eid, n, "x", i) for i, n in enumerate("AB")]
+    for i, p in zip(ids, ("bassa", "alta")):
+        db.update_chapter(con, i, card_json=card, due=day.isoformat(), last_review=last.isoformat(), priority=p)
+    due = lambda: [date.fromisoformat(db.chapter(con, i)["due"]) for i in ids]  # noqa: E731
+    adapt.weigh(con, eid, True, last)
+    low, high = due()
+    assert high < day < low
+    adapt.weigh(con, eid, False, last)
+    assert all(abs((d - day).days) <= 1 for d in due())
+    # oltre il limite giornaliero: di norma prima il più in ritardo, se contano prima il più importante
+    db.update_chapter(con, ids[0], due="2026-01-01")
+    db.update_chapter(con, ids[1], due="2026-01-03")
+    assert [c["id"] for c in db.queue(con, eid, opts, t)["ripassi"]] == [ids[0]]
+    assert [c["id"] for c in db.queue(con, eid, dict(opts, priorita_nel_piano=True), t)["ripassi"]] == [ids[1]]
+    assert srs.for_priority(opts, "alta") is opts
+
+
+def test_plan_keeps_priorities_chosen_by_hand(monkeypatch):
+    seen = {}
+
+    def fake(system, user, validate=None, **kw):
+        seen["user"] = user
+        return validate({"strategia": "s", "argomenti": [{"id": i, "data_studio": "2026-01-10", "priorita": "media"} for i in (1, 2, 3)]})
+    monkeypatch.setattr(planner.deepseek, "json_call", fake)
+    topics = [{"id": i, "titolo": f"M · {i}", "minuti": 10, "priorita": "alta" if i == 3 else "media", "fissa": i == 3} for i in (1, 2, 3)]
+    for on in (False, True):
+        o = {**db.DEFAULT_OPTIONS, "nuovi_al_giorno": 1, "priorita_nel_piano": on}
+        by = {a["id"]: a for a in planner.make_plan("E", "clinico", topics, date(2026, 1, 5), date(2026, 2, 5), o)["argomenti"]}
+        assert by[3]["priorita"] == "alta" and by[1]["priorita"] == "media" and "fissa" not in seen["user"]
+        assert (by[3]["data_studio"] < by[1]["data_studio"]) == on == ('"priorita": "alta"' in seen["user"])
+        fb = planner.make_plan("E", "clinico", topics, date(2026, 1, 5), date(2026, 2, 5), o, use_ai=False)
+        assert (fb["argomenti"][0]["id"] == 3) == on

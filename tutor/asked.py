@@ -127,7 +127,7 @@ def counts(con, exam_id: int) -> dict[int, int]:
 
 
 def new_priorities(chapters: list[dict], cnt: dict[int, int]) -> dict[int, str]:
-    """Priorità da alzare (mai abbassare): i più chiesti ad alta, gli altri capitoli chiesti almeno a media.
+    """Priorità da alzare (mai abbassare, e mai quelle scelte a mano): i più chiesti ad alta, gli altri capitoli chiesti almeno a media.
     «Più chiesti» = almeno 3 volte, oppure nel quarto più chiesto con almeno 2."""
     top = sorted(cnt.values(), reverse=True)
     limit = min(HIGH_FROM, max(2, top[max(0, (len(top) + 3) // 4 - 1)])) if top else HIGH_FROM
@@ -135,7 +135,7 @@ def new_priorities(chapters: list[dict], cnt: dict[int, int]) -> dict[int, str]:
     for c in chapters:
         n = cnt.get(c["id"], 0)
         want = "alta" if n >= limit else "media" if n else None
-        if want and {"alta": 0, "media": 1, "bassa": 2}[want] < {"alta": 0, "media": 1, "bassa": 2}.get(c["priority"], 1):
+        if want and not c.get("priority_set") and {"alta": 0, "media": 1, "bassa": 2}[want] < {"alta": 0, "media": 1, "bassa": 2}.get(c["priority"], 1):
             out[c["id"]] = want
     return out
 

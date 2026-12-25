@@ -90,8 +90,8 @@ I pacchetti contengono solo il programma: mai chiave, esami o registrazioni.
    **Di nuovo / Difficile / Bene / Facile**, con l'intervallo mostrato su ogni tasto come in Anki;
    l'app evidenzia il tasto suggerito dal voto (<18/30 → Di nuovo, 18-22 → Difficile, 23-26 → Bene,
    ≥27 → Facile). Ci sono anche **Rimanda a domani**, **Sospendi** e **Valuta senza registrare**.
-4. **🗓️ Piano**: strategia e fasi, grafico del carico giornaliero (nuovi + ripassi), tabella modificabile
-   di priorità e date; "Rigenera il piano da oggi" ripianifica gli argomenti non ancora studiati.
+4. **🗓️ Piano**: strategia e fasi, grafico del carico giornaliero (nuovi + ripassi), priorità da scegliere
+   con un clic e tabella modificabile delle date; "Rigenera il piano da oggi" ripianifica gli argomenti non ancora studiati.
 5. **📚 Argomenti**: il "browser" di Anki: modifica testo, sospendi/riattiva, **Dimentica** (torna nuovo),
    sposta la data del ripasso, elimina, aggiungi altre sbobine.
 6. **📈 Statistiche**: voto medio, andamento, argomenti più deboli, ricordo stimato da FSRS, storico con audio.
@@ -213,6 +213,17 @@ Quando crei l'esame, e poi in 🗓️ Piano → **✍️ Indicazioni personali p
 tenere presente DeepSeek nel costruire il piano (es. "inizia dalla psicopatologia generale", "schizofrenia ad
 alta priorità, la chiede sempre", "la NPI per ultima"). Il testo viene aggiunto al prompt ogni volta che il piano
 viene creato o rigenerato. Calendario, giorni di riposo e data d'esame restano comunque rispettati.
+
+## Priorità degli argomenti
+
+In 🗓️ Piano → **Priorità** (e in 🎙️ Ripeti) scegli alta, media o bassa per ogni argomento. Le priorità scelte da te non
+le cambiano né DeepSeek quando rigenera il piano né le domande d'esame. Di norma non spostano nulla. Se attivi
+**Fai contare le priorità nel piano** (vale per quell'esame):
+- dentro ogni materia gli argomenti nuovi ad alta priorità vengono prima, quelli a bassa per ultimi;
+- la ritenzione desiderata sale di 3 punti per quelli ad alta e scende di 7 per quelli a bassa: più o meno ripassi;
+- se i ripassi superano il limite del giorno, slittano i meno importanti.
+
+Spegnendola tornano l'ordine e il ritmo di prima.
 
 ## Ritmo in argomenti al giorno
 

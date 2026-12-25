@@ -17,7 +17,7 @@ from datetime import date, timedelta
 
 from fsrs import Card, Rating, Scheduler
 
-from . import agenda, db, memoria, planner
+from . import agenda, db, memoria, planner, srs
 from .simulate import DEFAULT_FIRST, DEFAULT_RECALL, _dt, _pick
 
 HEAVINESS = {"Molto leggera": 0.6, "Leggera": 0.8, "Normale": 1.0, "Pesante": 1.5, "Molto pesante": 2.0}
@@ -36,6 +36,7 @@ class Topic:
     card: Card | None = None
     due: date | None = None
     pages: float = 0.0
+    priority: str = "media"
 
 
 @dataclass
@@ -55,11 +56,11 @@ def active(exams: list[dict], today: date) -> list[dict]:
 def load_exam(con, ex: dict, weight: float | None = None) -> Exam:
     w = float(weight if weight is not None else ex["options"].get("pesantezza", 1.0))
     chs = [c for c in db.chapters(con, ex["id"]) if not c["suspended"]]
-    chs = planner.adapt_order(chs, ex["options"].get("ordine_sbobine", True))
+    chs = planner.adapt_order(chs, ex["options"].get("ordine_sbobine", True), bool(ex["options"].get("priorita_nel_piano")))
     return Exam(ex["id"], ex["name"], ex["exam_date_d"], [
         Topic(c["id"], planner.est_minutes(c["text"]) * w, planner.review_minutes(c["text"]) * w,
               Card.from_json(c["card_json"]) if c["card_json"] else None,
-              date.fromisoformat(c["due"]) if c["due"] else None, planner.page_count(c)) for c in chs], ex["options"])
+              date.fromisoformat(c["due"]) if c["due"] else None, planner.page_count(c), c["priority"]) for c in chs], ex["options"])
 
 
 def estimated_exam(name: str, day: date, n_topics: int, pages: float, weight: float, opts: dict) -> Exam:
@@ -83,16 +84,19 @@ def run(exams: list[Exam], today: date, minutes: float, share: float, final_days
     Ritorna date (id → giorno), giorni (minuti per esame), ricordo e copertura per esame."""
     rnd = random.Random(seed) if seed is not None else None
     exams = sorted(exams, key=lambda e: e.day)
-    sched = {e.id: Scheduler(parameters=memoria.params(), desired_retention=float(e.opts.get("ritenzione_desiderata", 0.9)), learning_steps=(),
-                             relearning_steps=(), maximum_interval=int(e.opts.get("intervallo_massimo", 180)),
-                             enable_fuzzing=False) for e in exams}
-    decks = {e.id: [Topic(t.id, t.new_min, t.rev_min, Card.from_dict(t.card.to_dict()) if t.card else None, t.due, t.pages)
+    scheds = {(e.id, p): Scheduler(parameters=memoria.params(), learning_steps=(), relearning_steps=(),
+                                   desired_retention=float(srs.for_priority(e.opts, p).get("ritenzione_desiderata", 0.9)),
+                                   maximum_interval=int(e.opts.get("intervallo_massimo", 180)), enable_fuzzing=False)
+              for e in exams for p in planner.PRIORITY_RANK}
+    sched = {e.id: scheds[e.id, "media"] for e in exams}
+    rank = {e.id: planner.PRIORITY_RANK if e.opts.get("priorita_nel_piano") else {} for e in exams}
+    decks = {e.id: [Topic(t.id, t.new_min, t.rev_min, Card.from_dict(t.card.to_dict()) if t.card else None, t.due, t.pages, t.priority)
                     for t in e.topics] for e in exams}
     dates, days, recall, covered = {}, [], {}, {}
     credit, bank = {e.id: 0.0 for e in exams}, 0.0
 
     def review(e: Exam, t: Topic, d: date, rating: int):
-        t.card, _ = sched[e.id].review_card(t.card or Card(), Rating(rating), _dt(d))
+        t.card, _ = scheds.get((e.id, t.priority), sched[e.id]).review_card(t.card or Card(), Rating(rating), _dt(d))
         due = d + timedelta(days=1) if rating == 1 else max(t.card.due.date(), d + timedelta(days=1))
         if due >= e.day and not agenda.final_done(d, due, e.day):   # come nell'app: un ripasso finale nell'ultima settimana
             due = max(d + timedelta(days=1), e.day - timedelta(days=1 + abs(t.id) % agenda.FINAL_WINDOW))
@@ -119,7 +123,8 @@ def run(exams: list[Exam], today: date, minutes: float, share: float, final_days
             # 1. ripassi in scadenza, prima quelli dell'esame più vicino
             limit, used = cap * (REVIEW_SHARE if any(new.values()) else 1), 0.0
             for e in work:
-                for t in sorted((t for t in decks[e.id] if t.card and t.due and t.due <= d), key=lambda t: t.due):
+                for t in sorted((t for t in decks[e.id] if t.card and t.due and t.due <= d),
+                                key=lambda t: (rank[e.id].get(t.priority, 1), t.due)):
                     if used and used + t.rev_min / 2 > limit:
                         break
                     ok = rnd is None or rnd.random() < sched[e.id].get_card_retrievability(t.card, _dt(d))

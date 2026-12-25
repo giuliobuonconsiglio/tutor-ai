@@ -944,6 +944,8 @@ def distribute(topics: list[dict], today: date, exam: date, opts: dict) -> tuple
 
 def fallback_plan(topics: list[dict], today: date, exam: date, opts: dict) -> dict:
     """Piano locale: argomenti in ordine, al ritmo scelto, compatibilmente con il calendario."""
+    if opts.get("priorita_nel_piano"):
+        topics = by_priority(topics, "titolo", "priorita")
     dates, overload = distribute(topics, today, exam, opts)
     used = len(set(dates.values()))
     last = max(dates.values()) if dates else today.isoformat()
@@ -992,10 +994,15 @@ def _validate_plan(d: dict, ids: set[int], today: date, exam: date, opts: dict |
 
 def make_plan(exam_name: str, profile: str, topics: list[dict], today: date, exam: date, opts: dict,
               use_ai: bool = True, cli=None) -> dict:
-    """topics: [{id, titolo, parole, minuti, anteprima}] nell'ordine della sbobina."""
+    """topics: [{id, titolo, parole, minuti, anteprima, priorita, fissa}] nell'ordine della sbobina.
+    fissa: priorità scelta dallo studente, che DeepSeek non cambia."""
+    weigh = bool(opts.get("priorita_nel_piano"))
+    fixed = {t["id"]: t["priorita"] for t in topics if t.get("fissa")}
     fb = fallback_plan(topics, today, exam, opts)
     if not use_ai:
         return fb
+    listed = [{k: v for k, v in t.items() if k != "fissa" and (k != "priorita" or (weigh and t["id"] in fixed))}
+              for t in topics]
     user = (f"Esame: {exam_name} (profilo {profile}). Oggi: {today.isoformat()} ({agenda.WEEKDAYS[today.weekday()]}). "
             f"Data esame: {exam.isoformat()}. Giorni disponibili: {(exam - today).days}. "
             f"Argomenti nuovi al giorno scelti dallo studente: {opts.get('nuovi_al_giorno', 2)} in un giorno normale "
@@ -1006,7 +1013,8 @@ def make_plan(exam_name: str, profile: str, topics: list[dict], today: date, exa
             "ridotti programma meno argomenti nuovi.\n"
             f"Ultimo giorno consigliato per argomenti nuovi: {intro_deadline(today, exam).isoformat()}.\n\n"
             f"Argomenti (nell'ordine della sbobina; minuti = prima lettura + prima ripetizione):\n"
-            f"{json.dumps(topics, ensure_ascii=False)}\n\n"
+            f"{json.dumps(listed, ensure_ascii=False)}\n\n"
+            + ("Le priorità già scritte nell'elenco le ha scelte lo studente: non cambiarle.\n\n" if weigh and fixed else "")
             + (f"Indicazioni personali dello studente (seguile quando non violano i vincoli su calendario, "
                f"data d'esame e formato):\n{extra}\n\n" if (extra := (opts.get("indicazioni_piano") or "").strip()) else "")
             + ("ORDINE: lo studente vuole studiare gli argomenti esattamente nella sequenza delle sbobine (l'ordine "
@@ -1025,18 +1033,34 @@ def make_plan(exam_name: str, profile: str, topics: list[dict], today: date, exa
         plan["argomenti"].sort(key=lambda a: pos.get(a["id"], 0))
     else:
         plan["argomenti"].sort(key=lambda a: (a["data_studio"], PRIORITY_RANK.get(a["priorita"], 1), pos.get(a["id"], 0)))
+    if weigh:                                 # dentro ogni materia prima le priorità più alte
+        names = {t["id"]: t["titolo"] for t in topics}
+        plan["argomenti"] = by_priority([dict(a, titolo=names[a["id"]], priorita=fixed.get(a["id"], a["priorita"]))
+                                         for a in plan["argomenti"]], "titolo", "priorita")
     dates, _ = distribute([{"id": a["id"], "minuti": mins.get(a["id"], 0)} for a in plan["argomenti"]], today, exam, opts)
     for a in plan["argomenti"]:
         a["data_studio"] = dates[a["id"]]
+        a["priorita"] = fixed.get(a["id"], a["priorita"])
     return plan
 
 
 PRIORITY_RANK = {"alta": 0, "media": 1, "bassa": 2}
 
 
-def adapt_order(chapters: list[dict], seq: bool = False) -> list[dict]:
+def by_priority(items: list[dict], title: str = "title", prio: str = "priority") -> list[dict]:
+    """Alta, media, bassa dentro ogni materia («Materia · Argomento»): materie e pari priorità restano nell'ordine dato."""
+    subj = {}
+    for x in items:
+        subj.setdefault(x[title].partition(" · ")[0] if " · " in x[title] else "", len(subj))
+    return sorted(items, key=lambda x: (subj[x[title].partition(" · ")[0] if " · " in x[title] else ""],
+                                        PRIORITY_RANK.get(x.get(prio), 1)))
+
+
+def adapt_order(chapters: list[dict], seq: bool = False, prio: bool = False) -> list[dict]:
     """Ordine da mantenere quando il piano si riadatta: data prevista, poi priorità, poi ordine della sbobina
-    (con seq=True solo l'ordine della sbobina)."""
+    (con seq=True solo l'ordine della sbobina). Con prio=True, dentro ogni materia, prima le priorità più alte."""
+    if prio:
+        return by_priority(adapt_order(chapters, seq))
     if seq:
         return sorted(chapters, key=lambda c: (c.get("order_idx", 0), c.get("id", 0)))
     return sorted(chapters, key=lambda c: (c.get("planned_date") or "9999", PRIORITY_RANK.get(c.get("priority"), 1),

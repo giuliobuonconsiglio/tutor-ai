@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fsrs import Card, Rating, Scheduler
 
-from . import agenda, memoria, planner
+from . import agenda, memoria, planner, srs
 
 DEFAULT_FIRST = {1: 0.15, 2: 0.25, 3: 0.50, 4: 0.10}     # prima ripetizione di un argomento
 DEFAULT_RECALL = {2: 0.20, 3: 0.70, 4: 0.10}               # tra i ripassi riusciti
@@ -33,6 +33,7 @@ class SimCard:
     new_min: float
     rev_min: float
     pages: float = 0.0
+    priority: str = "media"
 
 
 def _dt(d: date) -> datetime:
@@ -65,14 +66,18 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
         first_probs=None, recall_probs=None, exam: date | None = None) -> list[dict]:
     first_probs = first_probs or DEFAULT_FIRST
     recall_probs = recall_probs or DEFAULT_RECALL
-    sched = Scheduler(parameters=memoria.params(), desired_retention=retention, learning_steps=(),
-                      relearning_steps=(), maximum_interval=max_interval, enable_fuzzing=False)
+    base = dict(opts, ritenzione_desiderata=retention)
+    scheds = {p: Scheduler(parameters=memoria.params(), learning_steps=(), relearning_steps=(), maximum_interval=max_interval,
+                           desired_retention=float(srs.for_priority(base, p)["ritenzione_desiderata"]),
+                           enable_fuzzing=False) for p in planner.PRIORITY_RANK}
+    sched = scheds["media"]
+    first = planner.PRIORITY_RANK if opts.get("priorita_nel_piano") else {}     # se contano, prima i ripassi più importanti
     cal = opts if use_calendar else {"livelli_settimana": {str(i): "normale" for i in range(7)}}
     out = [{"giorno": start + timedelta(days=i), "ripassi": 0.0, "nuovi": 0.0, "dimenticati": 0.0,
             "minuti": 0.0, "p_nuove": 0.0, "p_ripasso": 0.0, "memorizzati": 0.0, "studiati": 0.0} for i in range(days)]
     for k in range(runs):
         rnd = random.Random(seed + k)
-        deck = [SimCard(c.cid, Card.from_dict(c.card.to_dict()) if c.card else None, c.due, c.new_min, c.rev_min, c.pages)
+        deck = [SimCard(c.cid, Card.from_dict(c.card.to_dict()) if c.card else None, c.due, c.new_min, c.rev_min, c.pages, c.priority)
                 for c in cards]
         acc = 0.0
         load = Counter(c.due for c in deck if c.due)
@@ -81,7 +86,7 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
             """Ripete l'argomento e fissa il ripasso successivo come fa l'app (srs.review)."""
             if c.due:
                 load[c.due] -= 1
-            c.card, _ = sched.review_card(c.card or Card(), Rating(rating), _dt(d))
+            c.card, _ = scheds.get(c.priority, sched).review_card(c.card or Card(), Rating(rating), _dt(d))
             due = d + timedelta(days=1) if rating == 1 else c.card.due.date()
             c.due = agenda.place(due, d, exam, cal, load, (due - d).days)
             load[c.due] += 1
@@ -92,7 +97,7 @@ def run(cards: list[SimCard], start: date, days: int, opts: dict, new_per_day: f
             if exam and d >= exam:
                 f = 0
             if f > 0:
-                due = sorted((c for c in deck if c.card and c.due and c.due <= d), key=lambda c: c.due)
+                due = sorted((c for c in deck if c.card and c.due and c.due <= d), key=lambda c: (first.get(c.priority, 1), c.due))
                 for c in due[:max(1, round(max_reviews * f))]:
                     r = sched.get_card_retrievability(c.card, _dt(d))
                     rating = _pick(recall_probs, rnd) if rnd.random() < r else 1

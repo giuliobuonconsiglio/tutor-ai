@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from . import agenda, db, multi, planner
+from . import agenda, db, multi, planner, srs
 
 
 def adapt(con, eid: int, today: date | None = None, reason: str = "") -> dict:
@@ -34,7 +34,7 @@ def adapt(con, eid: int, today: date | None = None, reason: str = "") -> dict:
     if opts.get("combinato") and exam and (n_all := multi.replan(con, today)) is not None:
         return {"ripassi_spostati": moved_reviews, "nuovi_spostati": n_all, "motivo": reason}
     # 2. argomenti nuovi: ridistribuiti da oggi nell'ordine del piano attuale
-    new = [c for c in planner.adapt_order(chs, opts.get("ordine_sbobine", True)) if c["due"] is None and not c["suspended"]]
+    new = [c for c in planner.adapt_order(chs, opts.get("ordine_sbobine", True), bool(opts.get("priorita_nel_piano"))) if c["due"] is None and not c["suspended"]]
     n_new = 0
     if new and exam and exam > today:
         topics = [{"id": c["id"], "minuti": planner.est_minutes(c["text"])} for c in new]
@@ -47,6 +47,59 @@ def adapt(con, eid: int, today: date | None = None, reason: str = "") -> dict:
     opts["ultimo_adattamento"] = today.isoformat()
     db.update_exam(con, eid, options=opts)
     return {"ripassi_spostati": moved_reviews, "nuovi_spostati": n_new, "motivo": reason}
+
+
+def respace(con, eid: int, today: date | None = None, only: set[int] | None = None) -> int:
+    """Rifissa i ripassi futuri (di `only`, o di tutti) secondo la priorità; ritorna quanti si spostano."""
+    today = today or date.today()
+    ex, n = db.exam(con, eid), 0
+    load = db.due_load(con, eid)
+    for c in db.chapters(con, eid):
+        if not c["card_json"] or not c["due"] or c["suspended"] or (only is not None and c["id"] not in only):
+            continue
+        old = date.fromisoformat(c["due"])
+        load[old] = max(0, load.get(old, 1) - 1)
+        card, new = srs.reschedule(c["card_json"], old, today, srs.for_priority(ex["options"], c["priority"]),
+                                   ex["exam_date_d"], load)
+        load[new] = load.get(new, 0) + 1
+        if new != old:
+            db.update_chapter(con, c["id"], card_json=card, due=new.isoformat())
+            n += 1
+    return n
+
+
+def priorities_changed(con, eid: int, ids: set[int], today: date | None = None) -> dict | None:
+    """Dopo un cambio di priorità: se contano nel piano sposta date e ripassi, altrimenti non tocca nulla (None)."""
+    if not ids or not db.exam(con, eid)["options"].get("priorita_nel_piano"):
+        return None
+    n = respace(con, eid, today, ids)
+    r = adapt(con, eid, today, "priorità modificate")
+    return dict(r, ripassi_spostati=r["ripassi_spostati"] + n)
+
+
+def set_priority(con, eid: int, cid: int, priority: str, today: date | None = None) -> dict | None:
+    """Priorità scelta dallo studente: da qui in poi né DeepSeek né le domande d'esame la cambiano."""
+    db.update_chapter(con, cid, priority=priority, priority_set=1)
+    return priorities_changed(con, eid, {cid}, today)
+
+
+def weigh(con, eid: int, on: bool, today: date | None = None) -> dict:
+    """Accende o spegne il peso delle priorità sul piano. Spegnendolo torna l'ordine che c'era prima."""
+    opts = dict(db.exam(con, eid)["options"], priorita_nel_piano=on)
+    chs = db.chapters(con, eid)
+    if on:
+        opts["date_prima"] = {str(c["id"]): c["planned_date"] for c in chs if c["due"] is None and c["planned_date"]}
+    else:
+        old = opts.pop("date_prima", None) or {}
+        for c in chs:
+            if c["due"] is None and str(c["id"]) in old:
+                db.update_chapter(con, c["id"], planned_date=old[str(c["id"])])
+    db.update_exam(con, eid, options=opts)
+    n = respace(con, eid, today, {c["id"] for c in chs if c["priority"] in srs.PRIORITY_RETENTION})
+    r = adapt(con, eid, today, "peso delle priorità")
+    was = {c["id"]: c["planned_date"] for c in chs}
+    moved = sum(c["due"] is None and c["planned_date"] != was[c["id"]] for c in db.chapters(con, eid))
+    return dict(r, ripassi_spostati=r["ripassi_spostati"] + n, nuovi_spostati=moved)
 
 
 def needs_daily_adapt(con, eid: int, today: date | None = None) -> bool:

@@ -155,6 +155,7 @@ DEFAULT_OPTIONS = {
     "valutazione_automatica": False,  # applica subito il tasto suggerito
     "nascondi_sbobina_nei_ripassi": True,
     "indicazioni_piano": "",
+    "priorita_nel_piano": False,   # se vero le priorità decidono ordine dei nuovi e frequenza dei ripassi (adapt.weigh)
     "limita_per_tempo": False,     # se vero il piano rispetta anche i minuti al giorno (altrimenti solo il numero di argomenti)       # istruzioni personali aggiunte al prompt quando DeepSeek crea il piano
 }
 
@@ -178,7 +179,8 @@ def connect(path=None) -> sqlite3.Connection:
     if ver == 2:
         _backfill_revlog(con)
     cols = {r[1] for r in con.execute("PRAGMA table_info(chapters)")}
-    for col, typ in (("pages", "REAL"), ("page_from", "INTEGER"), ("page_to", "INTEGER")):
+    for col, typ in (("pages", "REAL"), ("page_from", "INTEGER"), ("page_to", "INTEGER"),
+                     ("priority_set", "INTEGER NOT NULL DEFAULT 0")):     # 1 = priorità scelta a mano: nessuno la cambia da solo
         if col not in cols:
             con.execute(f"ALTER TABLE chapters ADD COLUMN {col} {typ}")
     con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -254,7 +256,7 @@ def clear_plan(con, eid: int, reset_progress: bool = False):
     con.execute("UPDATE exams SET plan_json=NULL WHERE id=?", (eid,))
     if (ex := exam(con, eid)) and ex["options"].get("combinato"):      # esce dal piano combinato
         update_exam(con, eid, options=dict(ex["options"], combinato=None))
-    con.execute("UPDATE chapters SET planned_date=NULL, priority='media', note='' WHERE exam_id=?", (eid,))
+    con.execute("UPDATE chapters SET planned_date=NULL, priority='media', priority_set=0, note='' WHERE exam_id=?", (eid,))
     if reset_progress:
         con.execute("UPDATE chapters SET card_json=NULL, due=NULL, reps=0, lapses=0, last_review=NULL, "
                     "last_score=NULL, buried_until=NULL, suspended=0 WHERE exam_id=?", (eid,))
@@ -326,14 +328,16 @@ def queue(con, exam_id: int, opts: dict, today: date | None = None) -> dict:
     if f == 0:
         return {"ripassi": [], "ripassi_oltre_limite": 0, "nuovi": [], "riposo": True}
     base = "FROM chapters WHERE exam_id=? AND suspended=0 AND (buried_until IS NULL OR buried_until<=?)"
-    reviews = rows(con.execute(f"SELECT * {base} AND due IS NOT NULL AND due<=? ORDER BY due, "
-                               "CASE priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END", (exam_id, t, t)))
+    rank = "CASE priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END"
+    prio = bool(opts.get("priorita_nel_piano"))      # se contano, oltre il limite slittano i meno importanti
+    reviews = rows(con.execute(f"SELECT * {base} AND due IS NOT NULL AND due<=? ORDER BY "
+                               + (f"{rank}, due" if prio else f"due, {rank}"), (exam_id, t, t)))
     new_today = _new_studied_on(con, exam_id, t)
     planned_today = con.execute("SELECT COUNT(*) FROM chapters WHERE exam_id=? AND suspended=0 "
                                 "AND planned_date=?", (exam_id, t)).fetchone()[0]
     new_left = max(0, max(int(opts["nuovi_al_giorno"]), planned_today) - new_today)
     new = rows(con.execute(f"SELECT * {base} AND due IS NULL AND (planned_date IS NULL OR planned_date<=?) "
-                           "ORDER BY planned_date IS NULL, planned_date, order_idx LIMIT ?",
+                           f"ORDER BY planned_date IS NULL, planned_date, {rank + ', ' if prio else ''}order_idx LIMIT ?",
                            (exam_id, t, t, new_left)))
     rev_cap = max(1, round(int(opts["max_ripassi_al_giorno"]) * f))
     return {"ripassi": reviews[:rev_cap], "ripassi_oltre_limite": max(0, len(reviews) - rev_cap), "nuovi": new,

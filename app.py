@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore, reader
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -746,13 +746,26 @@ def page_new_exam():
                 "indicazioni_indice": ss.get("nw_ix_hints", "").strip(), "ordine_sbobine": bool(ss.get("nw_seq", True))}
         eid = db.add_exam(con, name, exam_date, profile, opts)
         for i, c in enumerate(chosen):
-            db.add_chapter(con, eid, chapter_title(c), c["testo"], i, c.get("pagine"), c.get("pag_da"), c.get("pag_a"))
+            c["id"] = db.add_chapter(con, eid, chapter_title(c), c["testo"], i, c.get("pagine"), c.get("pag_da"), c.get("pag_a"))
+        keep_pdfs(eid, files, chosen)
         st.write(f"{len(topics)} argomenti salvati. Creo il piano di studio…")
         build_plan(eid, use_ai)
         status.update(label="Esame pronto", state="complete")
     st.session_state["exam_id"] = eid
     reset_new_exam_form()
     goto("Piano")
+
+
+def keep_pdfs(eid: int, files: list, chapters: list[dict] = ()) -> int:
+    """Conserva i PDF per «Leggi» e li collega ai capitoli; un PDF che non si salva non ferma il resto. Ritorna i capitoli collegati."""
+    ids = {}
+    for f in files:
+        if f.name.lower().endswith(".pdf"):
+            try:
+                ids[f.name] = reader.add_file(con, eid, f.name, f.getvalue())
+            except Exception as e:                  # PDF protetto o rovinato, disco pieno
+                st.warning(f"Non riesco a conservare «{f.name}» per la lettura: {e}")
+    return reader.link(con, eid, {c["id"]: ids[c["file"]] for c in chapters if c.get("file") in ids})
 
 
 def build_plan(eid: int, use_ai: bool):
@@ -872,6 +885,11 @@ def page_repeat(ex):
     priority_control(ex, ch, f"pr_rip{cid}", label="visible")
     hide = ex["options"]["nascondi_sbobina_nei_ripassi"] and not new
     with st.expander(":material/description: Sbobina" + (" (chiudila prima di registrare!)" if new else ""), expanded=new and not st.session_state.get("pending")):
+        skipped = reader.summary(con, ch)["non_chiesto"]
+        if st.button("Leggi e segna le parti importanti", icon=":material/menu_book:", key=f"rd{cid}"):
+            goto("Leggi", chapter_id=cid)
+        if skipped:
+            st.caption(f"Parti che non chiedono: {len(skipped)}. Saltale pure: DeepSeek lo sa e non le conta come dimenticate.")
         if not hide or st.checkbox("Mostra comunque", key=f"show{cid}"):
             with st.container(height=440, key="sbobina"):
                 st.write(ch["text"])
@@ -915,8 +933,9 @@ def page_repeat(ex):
         ann = fluency.annotate(tr)
         st.write(f"Il commissario (DeepSeek · {deepseek.current_model()}) sta valutando…")
         try:
-            ev = evaluate.evaluate(ch["title"], ch["text"], ann, m, ex["profile"], ex["name"], RUBRIC,
-                                   notes=asked.notes(asked.listing(con, ex["id"], cid)))
+            text, rules = reader.exam_text(con, ch)
+            ev = evaluate.evaluate(ch["title"], text, ann, m, ex["profile"], ex["name"], RUBRIC,
+                                   notes=rules + asked.notes(asked.listing(con, ex["id"], cid)))
         except Exception as e:
             status.update(label="Errore nella valutazione", state="error")
             st.error(str(e))
@@ -1061,6 +1080,7 @@ def plan_management(ex):
                 goto("Piano")
             else:
                 db.delete_exam(con, ex["id"])
+                reader.cleanup(con)
                 st.session_state.pop("exam_id", None)
                 st.session_state.pop("pending", None)
                 goto("Nuovo esame")
@@ -1127,10 +1147,12 @@ def page_topics(ex):
                 st.error(f"Non ho aggiunto nulla: {err}")
             else:
                 n = len(chs)
-                for c in [c for c in new if c.get("incl", True)]:
-                    db.add_chapter(con, ex["id"], chapter_title(c), c["testo"], n, c.get("pagine"), c.get("pag_da"),
-                                   c.get("pag_a"))
+                new = [c for c in new if c.get("incl", True)]
+                for c in new:
+                    c["id"] = db.add_chapter(con, ex["id"], chapter_title(c), c["testo"], n, c.get("pagine"), c.get("pag_da"),
+                                             c.get("pag_a"))
                     n += 1
+                keep_pdfs(ex["id"], files, new)
                 build_plan(ex["id"], has_key())
                 st.session_state["last_done"] = " ".join([f"Aggiunti {len(new)} capitoli.", *notes])
                 st.rerun()
@@ -1757,7 +1779,7 @@ def page_oral(ex):
 def oral_start(ex, by: dict, past: list[dict]):
     st.markdown("Come all'orale: il commissario **estrae gli argomenti a sorpresa**, tu rispondi a voce, lui fa **domande di "
                 "approfondimento** su quello che hai detto. I giudizi arrivano solo alla fine, con un **voto unico**.")
-    chs = [c for c in by.values() if not c["suspended"]]
+    chs = [c for c in by.values() if not c["suspended"] and not reader.nothing_left(con, c)]
     studied = [c for c in chs if c["due"]]
     if not chs:
         st.info("Nessun argomento in questo esame.")
@@ -1895,9 +1917,10 @@ def oral_run(ex, o: dict, by: dict):
         if not err:
             with st.spinner("Il commissario prepara la prossima domanda…"):
                 try:
-                    qs = oral.follow_ups(t["titolo"], by[t["cid"]]["text"], t["turni"], oral.follow_count(state, t),
+                    text, rules = reader.study_text(con, by[t["cid"]])
+                    qs = oral.follow_ups(t["titolo"], text, t["turni"], oral.follow_count(state, t),
                                          ex["profile"], t.get("materia") or ex["name"], RUBRIC,
-                                         notes=asked.notes(asked.listing(con, ex["id"], t["cid"])))
+                                         notes=asked.notes(asked.listing(con, ex["id"], t["cid"])) + rules)
                     t["turni"] += [{"domanda": q, "risposta": None} for q in qs]
                     t["chieste"] = True
                     db.update_oral(con, oid, state)
@@ -1918,7 +1941,9 @@ def oral_run(ex, o: dict, by: dict):
         st.progress(1.0, "Esame concluso")
         if not err:
             with st.spinner("La commissione sta decidendo il voto… (di solito meno di un minuto)"):
-                errors = oral.evaluate_all(state, {k: c["text"] for k, c in by.items()}, ex["profile"], ex["name"], RUBRIC)
+                texts = {t["cid"]: reader.exam_text(con, by[t["cid"]]) for t in state["argomenti"]}
+                errors = oral.evaluate_all(state, {k: v[0] for k, v in texts.items()}, ex["profile"], ex["name"], RUBRIC,
+                                           notes={k: v[1] for k, v in texts.items()})
                 db.update_oral(con, oid, state)
             if errors:
                 ss["oral_err"] = deepseek.explain_error(errors[0])
@@ -2083,7 +2108,8 @@ def voice_check(key: str, question: str, ch: dict, materia: str) -> dict | None:
                 st.warning("Nessun parlato riconosciuto: riprova.")
                 return None
             ann = fluency.annotate(tr)
-            return dict(oral.evaluate_answer(question, ann, ch["title"], ch["text"], materia), ann=ann, audio=path)
+            text, rules = reader.exam_text(con, ch)
+            return dict(oral.evaluate_answer(question, ann, ch["title"], text, materia, notes=rules), ann=ann, audio=path)
     except Exception as e:
         st.error(deepseek.explain_error(e))
         return None
@@ -3035,15 +3061,112 @@ def focus_timeline(rows: list[dict]):
         .properties(height=130), width="stretch")
 
 
+# ======================================================================== lettura
+def page_read(ex):
+    ss, eid = st.session_state, ex["id"]
+    head("Leggi")
+    if msg := ss.pop("last_done", None):
+        st.success(msg)
+    chs = db.chapters(con, eid)
+    if not chs:
+        st.info("Nessun argomento.")
+        return
+    by = {c["id"]: c for c in chs}
+    ids = list(by)
+    if ss.get("chapter_id") not in by:
+        todo = next_in_queue(ex)
+        ss["chapter_id"] = todo["id"] if todo else ids[0]
+    k = ids.index(ss["chapter_id"])
+    c1, c2, c3, c4 = st.columns([7, 0.8, 0.8, 1.6], vertical_alignment="bottom")
+    cid = c1.selectbox("Argomento", ids, index=k, format_func=lambda i: by[i]["title"])
+    if c2.button("", icon=":material/chevron_left:", key="rd_prev", help="Argomento precedente", disabled=k == 0, width="stretch"):
+        goto("Leggi", chapter_id=ids[k - 1])
+    if c3.button("", icon=":material/chevron_right:", key="rd_next", help="Argomento successivo", disabled=k == len(ids) - 1, width="stretch"):
+        goto("Leggi", chapter_id=ids[k + 1])
+    if c4.button("Ripeti", icon=":material/mic:", key="rd_rep", type="primary", width="stretch"):
+        goto("Ripeti", chapter_id=cid)
+    ss["chapter_id"] = cid
+    if concentrazione.available():
+        concentrazione.mark(cid)
+    without = [c for c in chs if not reader.source(con, c)]
+    if without:
+        read_attach(ex, by[cid], without)
+    read_view(cid)
+
+
+def read_attach(ex, ch: dict, without: list[dict]):
+    """Collega i PDF agli argomenti creati prima che l'app li conservasse. Non cambia testi, piano e ripassi."""
+    ss, eid, some = st.session_state, ex["id"], ch["id"] in {c["id"] for c in without}
+    n = len(without)
+    with st.expander(f":material/picture_as_pdf: Collega i PDF delle sbobine ({'manca 1 argomento' if n == 1 else f'mancano {n} argomenti'})", expanded=some):
+        st.caption("L'app aveva tenuto solo il testo. Carica gli stessi PDF usati per creare l'esame: riconosce da sola le pagine di ogni argomento. "
+                   "Argomenti, piano, ripassi e parti già segnate restano come sono. Intanto puoi leggere e segnare il testo qui sotto.")
+        ups = st.file_uploader("PDF delle sbobine", type=["pdf"], accept_multiple_files=True, key=f"rd_up{eid}_{ss.get('rd_v', 0)}")
+        if st.button("Collega", type="primary", disabled=not ups, key="rd_link"):
+            with st.spinner("Cerco le pagine di ogni argomento…"):
+                done = keep_pdfs(eid, ups)
+            ss["rd_v"] = ss.get("rd_v", 0) + 1
+            ss["last_done"] = f"Argomenti collegati: {done} su {n}." + (
+                "" if done == n else " Per gli altri carica il PDF che manca, oppure scegli le pagine a mano qui sotto.")
+            st.rerun()
+        fs = reader.files(con, eid)
+        if some and fs:
+            st.markdown(f"**Oppure scegli a mano le pagine di «{ch['title']}»**")
+            c1, c2, c3, c4 = st.columns([4, 1.3, 1.3, 1.4], vertical_alignment="bottom")
+            f = c1.selectbox("PDF", fs, format_func=lambda f: f["name"], key="rd_f")
+            a = c2.number_input("Da pagina", 1, f["pages"], min(ch["page_from"] or 1, f["pages"]), key=f"rd_a{ch['id']}_{f['id']}")
+            b = c3.number_input("A pagina", 1, f["pages"], min(ch["page_to"] or 1, f["pages"]), key=f"rd_b{ch['id']}_{f['id']}")
+            if c4.button("Usa queste", disabled=b < a, width="stretch"):
+                reader.attach(con, ch, f["id"], int(a), int(b))
+                st.rerun()
+
+
+def read_save():
+    """Salva i segni arrivati dal lettore, anche se nel frattempo si è passati a un altro argomento o a un'altra pagina."""
+    ss = st.session_state
+    got = ss.get("rd_lettore")
+    if got and got["seq"] != ss.get("rd_ack") and (ch := db.chapter(con, got["cid"])):
+        reader.save_marks(con, ch, got["marks"])
+        ss["rd_ack"] = got["seq"]
+
+
+@st.fragment
+def read_view(cid: int):
+    """Il lettore, in un riquadro che si aggiorna da solo: segnare una frase non ricarica la pagina."""
+    ss, ch = st.session_state, db.chapter(con, cid)
+    pdf = bool(reader.source(con, ch))
+    text_mode = pdf and st.segmented_control("Vista", ["PDF", "Testo"], default="PDF", key=f"rd_mode{cid}", label_visibility="collapsed",
+                                             help="«Testo» serve per le pagine scansionate, dove sul PDF non si può sottolineare") == "Testo"
+    read_save()                 # prima di ridisegnare: i segni nuovi si vedono subito anche qui
+    with st.container(key="lettore"):
+        reader.view(con, ch, ss.get("rd_ack") or "", bool(text_mode), "rd_lettore")
+    s = reader.summary(con, ch)
+    n, k = len(s["non_chiesto"]), len(s["importante"])
+    st.caption(f"Importanti: {k} · Non le chiedono: {n}" + (f", il {s['quota'] * 100:.0f}% dell'argomento. DeepSeek sa che le salti apposta." if n else ""))
+    if s["quota"] >= 0.95:
+        st.info("Hai segnato quasi tutto l'argomento come non chiesto: non uscirà nella simulazione. Se non vuoi più ripassarlo, sospendilo in «Ripeti».")
+    if s["persi"]:
+        st.warning(f"Parti segnate che non ritrovo nel testo dell'argomento: {len(s['persi'])}. Quelle non chieste le mando lo stesso a DeepSeek come citazione.")
+    if n and (m := sum(x["chapter_id"] == cid for x in mistakes.listing(con, ch["exam_id"], "attivo"))):
+        st.caption(f"In «Errori» ci sono {m} domande su questo argomento, scritte prima: se riguardano parti che non chiedono, toglile da lì.")
+    if k or n:
+        with st.expander("Rivedi le parti segnate"):
+            for title, items in (("Importanti", s["importante"]), ("Non le chiedono", s["non_chiesto"])):
+                if items:
+                    st.markdown(f"**{title}**")
+                    for x in items:
+                        st.text(x if len(x) < 400 else x[:400] + "…")
+
+
 # ======================================================================== navigazione
-EXAM_PAGES = {"Oggi": page_today, "Ripeti": page_repeat, "Errori": page_mistakes, "Simulazione d'esame": page_oral,
+EXAM_PAGES = {"Oggi": page_today, "Leggi": page_read, "Ripeti": page_repeat, "Errori": page_mistakes, "Simulazione d'esame": page_oral,
               "Piano": page_plan, "Argomenti": page_topics, "Domande d'esame": page_asked, "Scheda finale": page_sheets,
               "Statistiche": page_stats, "Simulatore": page_simulator, "Tutti gli esami": lambda ex: page_all(), "Opzioni": page_options}
 if sys.platform == "darwin" or concentrazione.available():      # la webcam la usa solo l'app per Mac
     EXAM_PAGES["Concentrazione"] = lambda ex: page_focus(ex)
 OTHER_PAGES = {"Nuovo esame": lambda ex: page_new_exam(), "Consumo token": lambda ex: page_tokens(), "DeepSeek": page_deepseek,
                "Guida iniziale": lambda ex: page_guide(ex)}
-MENU = {"Studio": {"Oggi": "today", "Ripeti": "mic", "Errori": "healing", "Simulazione d'esame": "school", "Concentrazione": "visibility"},
+MENU = {"Studio": {"Oggi": "today", "Leggi": "menu_book", "Ripeti": "mic", "Errori": "healing", "Simulazione d'esame": "school", "Concentrazione": "visibility"},
         "Preparazione": {"Piano": "calendar_month", "Argomenti": "library_books", "Domande d'esame": "quiz", "Scheda finale": "description"},
         "Andamento": {"Statistiche": "trending_up", "Simulatore": "science", "Tutti gli esami": "explore"},
         "Impostazioni": {"Opzioni": "tune", "Nuovo esame": "add_circle", "Consumo token": "toll", "DeepSeek": "smart_toy", "Guida iniziale": "rocket_launch"}}
@@ -3066,6 +3189,7 @@ def menu(pages: list[str], current: str, badges: dict[str, int]):
 
 
 keep_new_exam_form()
+read_save()
 if "goto" in st.session_state:
     st.session_state["page"] = st.session_state.pop("goto")
 

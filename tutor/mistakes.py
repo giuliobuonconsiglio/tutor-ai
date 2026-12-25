@@ -11,7 +11,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 
-from . import db, deepseek
+from . import db, deepseek, reader
 
 SECOND_AFTER = 3        # giorni tra la prima risposta giusta e la conferma
 GRAVITY = {"grave": 0, "moderata": 1, "lieve": 2}
@@ -79,7 +79,11 @@ def fallback(m: dict) -> tuple[str, str]:
     return f"Spiega questo punto che mancava nella tua esposizione: {m['correct']}", "Controlla nella sbobina."
 
 
-def _ask(title: str, text: str, new: list[dict], old: list[dict], cli=None) -> list[dict]:
+SKIPPED = """
+Se una voce nuova riguarda solo parti [[NON CHIESTO]], o i passaggi non chiesti elencati qui sopra, aggiungi "non_chiesta": true e lascia vuote domanda e risposta."""
+
+
+def _ask(title: str, text: str, new: list[dict], old: list[dict], cli=None, notes: str = "") -> list[dict]:
     valid_old = {f"E{o['id']}" for o in old}
 
     def check(d: dict) -> dict:
@@ -94,9 +98,10 @@ def _ask(title: str, text: str, new: list[dict], old: list[dict], cli=None) -> l
             if same not in valid_old and not (same[:1] == "N" and same[1:].isdigit() and 0 < int(same[1:]) < k):
                 same = ""
             q, a = str(v.get("domanda") or "").strip(), str(v.get("risposta") or "").strip()
-            if not same and not (q and a):
+            skip = notes and (v.get("non_chiesta") is True or (same[:1] == "N" and out[int(same[1:]) - 1]["skip"]))
+            if not same and not skip and not (q and a):
                 raise ValueError(f"manca la domanda o la risposta per N{k}")
-            out.append({"same": same, "q": q, "a": a})
+            out.append({"same": "" if skip else same, "q": q, "a": a, "skip": bool(skip)})
         d["voci"] = out
         return d
     lines = [f"N{k}. " + (f"Ha detto: «{m['said']}». Corretto: {m['correct']}" if m["said"] else f"Mancava: {m['correct']}")
@@ -104,7 +109,7 @@ def _ask(title: str, text: str, new: list[dict], old: list[dict], cli=None) -> l
     user = (f"## Capitolo: {title}\n<<<SBOBINA\n{text}\nSBOBINA>>>\n\n## Domande già in elenco\n"
             + ("\n".join(f"E{o['id']}. {o['question']}" for o in old) or "nessuna")
             + "\n\n## Voci nuove\n" + "\n".join(lines) + "\n\nRispondi in json.")
-    return deepseek.json_call(SYSTEM, user, check, cli=cli, max_tokens=8000, effort="low",
+    return deepseek.json_call(SYSTEM + notes + (SKIPPED if notes else ""), user, check, cli=cli, max_tokens=8000, effort="low",
                               purpose="ripasso degli errori", detail=title)["voci"]
 
 
@@ -122,9 +127,9 @@ def prepare(con, exam_id: int, today: date, use_ai: bool = True, cli=None) -> li
             _save(con, ms, [dict(zip(("q", "a"), fallback(m)), same="") for m in ms], today)
         return []
     errors = []
-    texts = {c["id"]: c["text"] for c in db.chapters(con, exam_id)}
+    texts = {c["id"]: reader.exam_text(con, c) for c in db.chapters(con, exam_id) if c["id"] in groups}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = {pool.submit(_ask, ms[0]["title"], texts[cid], ms, active.get(cid, []), cli): ms for cid, ms in groups.items()}
+        jobs = {pool.submit(_ask, ms[0]["title"], texts[cid][0], ms, active.get(cid, []), cli, texts[cid][1]): ms for cid, ms in groups.items()}
         for job in as_completed(jobs):
             try:
                 _save(con, jobs[job], job.result(), today)
@@ -136,7 +141,10 @@ def prepare(con, exam_id: int, today: date, use_ai: bool = True, cli=None) -> li
 def _save(con, ms: list[dict], out: list[dict], today: date):
     owner: dict[str, int] = {}                      # N1 → id della voce che porta la domanda
     for k, (m, o) in enumerate(zip(ms, out), 1):
-        if o["same"]:
+        if o.get("skip"):                           # parte che all'esame non chiedono: non si ripassa
+            owner[f"N{k}"] = m["id"]
+            con.execute("UPDATE mistakes SET status='tolta' WHERE id=?", (m["id"],))
+        elif o["same"]:
             target = int(o["same"][1:]) if o["same"][0] == "E" else owner[o["same"]]
             owner[f"N{k}"] = target
             con.execute("UPDATE mistakes SET status='doppione' WHERE id=?", (m["id"],))

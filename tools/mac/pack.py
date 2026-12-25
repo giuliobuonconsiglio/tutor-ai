@@ -22,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT)]
-FILES = ["app.py", "rubric.json", "requirements.txt", "requirements.lock", "requirements-win.lock", "requirements-voce.lock", "requirements-lettore.lock", "requirements-lettore-win.lock", "VERSIONE", "NOVITA.txt", "AGGIORNAMENTI.txt", "tutor/*.py", "tutor/*.css", "tutor/*.toml",
+FILES = ["app.py", "rubric.json", "requirements.txt", "requirements.lock", "requirements-win.lock", "requirements-voce.lock", "requirements-lettore.lock", "requirements-lettore-win.lock", "VERSIONE", "NOVITA.txt", "AGGIORNAMENTI.txt", "tutor/*.py", "tutor/*.css", "tutor/*.toml", "tutor/reader_ui/*", "tutor/reader_ui/wasm/*",
          "tools/mac/serve.py", "tools/win/avvia.py"]
 README = """TUTOR AI: PRIMA APERTURA
 
@@ -54,7 +54,7 @@ def locks():
 
 
 def program() -> dict[str, bytes]:
-    files = {str(p.relative_to(ROOT)): p.read_bytes() for pattern in FILES for p in sorted(ROOT.glob(pattern))}
+    files = {str(p.relative_to(ROOT)): p.read_bytes() for pattern in FILES for p in sorted(ROOT.glob(pattern)) if p.is_file()}
     key = re.search(r"^DEEPSEEK_API_KEY=(\S+)", (ROOT / ".env").read_text() if (ROOT / ".env").exists() else "", re.M)
     for name, body in files.items():
         if re.search(rb"sk-[A-Za-z0-9]{16}", body) or str(Path.home()).encode() in body or (key and key[1].encode() in body):

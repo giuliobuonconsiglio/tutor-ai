@@ -1682,3 +1682,102 @@ def test_plan_keeps_priorities_chosen_by_hand(monkeypatch):
         assert (by[3]["data_studio"] < by[1]["data_studio"]) == on == ('"priorita": "alta"' in seen["user"])
         fb = planner.make_plan("E", "clinico", topics, date(2026, 1, 5), date(2026, 2, 5), o, use_ai=False)
         assert (fb["argomenti"][0]["id"] == 3) == on
+
+
+# ------------------------------------------------------------------ lettore delle sbobine
+def _pdf_exam(tmp_path, monkeypatch):
+    """Esame creato prima che l'app conservasse i PDF, più il «PDF» (qui solo il testo delle pagine): la pagina 2 è di tutti e due i capitoli."""
+    from tutor import reader
+    con = db.connect(tmp_path / "t.db")
+    e = db.add_exam(con, "Neuro", date(2027, 1, 27), "clinico")
+    line = lambda who, k: f"Nella {who} il punto {k} di {who} riguarda il segno {k * 37} e per {who} la terapia {k * 91}."
+    head = "Sbobine di neurologia 2026 2027\n"
+    a, b = [line("miastenia", k) for k in range(30)], [line("epilessia", k) for k in range(30)]
+    ca, cb = db.add_chapter(con, e, "Miastenia", "\n".join(a), 0), db.add_chapter(con, e, "Epilessia", "\n".join(b), 1)
+    pages = [head + " \n".join(a[:20]), head + " \n".join(a[20:] + b[:10]), head + " \n".join(b[10:])]
+    sid = con.execute("INSERT INTO sources(exam_id, name, sha, pages, created_at) VALUES (?,?,?,?,?)", (e, "s.pdf", "abc", 3, db.now())).lastrowid
+    (reader.folder() / "abc.pdf").write_bytes(b"%PDF")
+    (reader.folder() / "abc.json").write_text(json.dumps([reader.norm(p)[0] for p in pages]))
+    return con, e, ca, cb, sid, a, b
+
+
+def _mark(i, kind, page, text, start=0):
+    return {"id": f"m{i}", "kind": kind, "page": page, "start": start, "stop": start + len(text), "text": text, "at": i}
+
+
+def test_reader_links_old_chapters_and_keeps_progress(tmp_path, monkeypatch):
+    from tutor import reader
+    con, e, ca, cb, sid, a, b = _pdf_exam(tmp_path, monkeypatch)
+    db.update_chapter(con, ca, reps=4, due="2027-01-02")
+    assert reader.link(con, e) == 2 and reader.link(con, e) == 0
+    x, y = db.chapter(con, ca), db.chapter(con, cb)
+    assert (reader.pages_of(x), reader.pages_of(y)) == ([1, 2], [2, 3])
+    assert (x["reps"], x["due"], x["text"]) == (4, "2027-01-02", "\n".join(a))
+    db.delete_exam(con, e)
+    reader.cleanup(con)
+    assert not list(reader.folder().iterdir())
+
+
+def test_reader_marks_reach_deepseek_only_where_they_belong(tmp_path, monkeypatch):
+    from tutor import reader
+    con, e, ca, cb, sid, a, b = _pdf_exam(tmp_path, monkeypatch)
+    x, y = db.chapter(con, ca), db.chapter(con, cb)
+    assert reader.exam_text(con, x) == (x["text"], "") == reader.study_text(con, x)          # senza segni non cambia niente
+    reader.link(con, e)
+    x, y = db.chapter(con, ca), db.chapter(con, cb)
+    reader.save_marks(con, x, [_mark(1, "importante", 1, a[3]), _mark(2, "non_chiesto", 2, " \n".join(b[:3])),
+                               _mark(3, "non_chiesto", None, a[5] + "\n" + a[6], x["text"].index(a[5])), _mark(4, "boh", 1, a[1]),
+                               _mark(5, "importante", 3, b[20])])
+    assert [m["id"] for m in reader.marks(con, x)] == ["m1", "m2", "m3"]                    # tipo sconosciuto e pagina non sua: scartati
+    text, rules = reader.exam_text(con, x)
+    assert f"[[IMPORTANTE]]{a[3][:-1]}[[/IMPORTANTE]]" in text and f"[[NON CHIESTO]]{a[5]}\n{a[6][:-1]}[[/NON CHIESTO]]" in text
+    assert "APPOSTA" in rules and "IMPORTANTI" in rules and text.count("[[NON CHIESTO]]") == 1
+    short, _ = reader.study_text(con, x)
+    assert a[5] not in short and a[7] in short and "[…]" in short
+    text, _ = reader.exam_text(con, y)                                                       # il segno sulla pagina in comune vale per l'altro capitolo
+    assert text.startswith("[[NON CHIESTO]]" + b[0]) and reader.summary(con, x)["persi"] == []
+    reader.save_marks(con, x, [_mark(1, "non_chiesto", 1, a[3]), _mark(6, "importante", 1, a[3])])
+    assert reader.summary(con, x)["importante"] and not reader.summary(con, x)["non_chiesto"]     # vale l'ultimo
+    reader.save_marks(con, x, [_mark(7, "non_chiesto", 1, "una figura con parole che nel testo del capitolo non esistono")])
+    text, rules = reader.exam_text(con, x)
+    assert text == x["text"] and "una figura con parole" in rules
+    assert not reader.nothing_left(con, x)
+    reader.save_marks(con, x, [_mark(8, "non_chiesto", None, x["text"])])
+    assert reader.nothing_left(con, x)
+
+
+def test_reader_finds_text_with_different_spacing(tmp_path, monkeypatch):
+    from tutor import reader
+    t = "L’eﬃcacia della trombolisi è più alta entro quattro ore e mezza dall'esordio dei sintomi, poi cala rapidamente."
+    n, where = reader.norm(t)
+    assert "lefficaciadellatrombolisiepiualta" in n and len(n) == len(where)
+    q = reader.norm("l'efficacia  della trombo\nlisi è più alta")[0]
+    (a, b), = reader._find(n, q, 0, len(n), 0)
+    assert t[where[a]:where[b - 1] + 1] == "L’eﬃcacia della trombolisi è più alta"
+    holes = reader.norm("trombolisi è più alta entro quattro ore XXXX e mezza dall'esordio dei sintomi, poi cala")[0]
+    assert sum(b - a for a, b in reader._find(n, holes, 0, len(n), 20)) > 40
+
+
+def test_skipped_parts_in_mistakes_and_sheets(tmp_path, monkeypatch):
+    from tutor import deepseek, mistakes, reader, sheets
+    con, e, ca, cb, sid, a, b = _pdf_exam(tmp_path, monkeypatch)
+    x = db.chapter(con, ca)
+    reader.save_marks(con, x, [_mark(1, "non_chiesto", None, a[5], x["text"].index(a[5]))])
+    s = db.add_session(con, ca, "", {}, "", {}, {"errori": [], "concetti_mancanti": [a[5], a[5] + " bis", a[9]]})
+    mistakes.collect(con, e)
+    seen = {}
+
+    def fake(system, user, check, **kw):
+        seen.update(system=system, user=user)
+        return check({"voci": [{"n": 1, "non_chiesta": True}, {"n": 2, "stessa_di": "N1"}, {"n": 3, "domanda": "q", "risposta": "r"}]})
+    monkeypatch.setattr(deepseek, "json_call", fake)
+    assert mistakes.prepare(con, e, date(2026, 12, 25)) == []
+    assert "[[NON CHIESTO]]" in seen["user"] and "non_chiesta" in seen["system"]
+    assert [m["correct"] for m in mistakes.queue(con, e, date(2026, 12, 25))] == [a[9]]
+    assert len(mistakes.listing(con, e, "tolta")) == 2
+    monkeypatch.setattr(deepseek, "json_call", lambda system, user, check, **kw: seen.update(user=user) or check(
+        {"in_una_frase": "f", "punti_chiave": ["1", "2", "3"]}))
+    assert sheets.build(con, [x]) == [] and a[5] not in seen["user"]
+    assert not sheets.stored(con, e)[ca]["vecchia"]
+    reader.save_marks(con, x, [])
+    assert sheets.stored(con, e)[ca]["vecchia"]

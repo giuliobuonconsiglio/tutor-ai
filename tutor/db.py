@@ -130,6 +130,26 @@ CREATE TABLE IF NOT EXISTS focus (        -- sessioni di concentrazione, vedi co
     longest_s REAL NOT NULL DEFAULT 0,
     detail_json TEXT NOT NULL DEFAULT '{}'      -- tratti e motivi
 );
+CREATE TABLE IF NOT EXISTS sources (      -- PDF delle sbobine, vedi reader.py
+    id INTEGER PRIMARY KEY,
+    exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    sha TEXT NOT NULL,              -- nome del file in data/sbobine
+    pages INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (exam_id, sha)
+);
+CREATE TABLE IF NOT EXISTS marks (        -- parti importanti e parti non chieste, vedi reader.py
+    id TEXT PRIMARY KEY,
+    source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,     -- segno sul PDF: file e pagina
+    chapter_id INTEGER REFERENCES chapters(id) ON DELETE CASCADE,   -- segno sul testo del capitolo
+    page INTEGER,
+    kind TEXT NOT NULL,
+    start INTEGER NOT NULL,
+    stop INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS revlog_archive (   -- review degli esami eliminati, per memoria.py
     id INTEGER PRIMARY KEY,
     chapter_id INTEGER NOT NULL,
@@ -179,7 +199,7 @@ def connect(path=None) -> sqlite3.Connection:
     if ver == 2:
         _backfill_revlog(con)
     cols = {r[1] for r in con.execute("PRAGMA table_info(chapters)")}
-    for col, typ in (("pages", "REAL"), ("page_from", "INTEGER"), ("page_to", "INTEGER"),
+    for col, typ in (("pages", "REAL"), ("page_from", "INTEGER"), ("page_to", "INTEGER"), ("source_id", "INTEGER"), ("pdf_pages", "TEXT"),      # PDF e pagine del capitolo
                      ("priority_set", "INTEGER NOT NULL DEFAULT 0")):     # 1 = priorità scelta a mano: nessuno la cambia da solo
         if col not in cols:
             con.execute(f"ALTER TABLE chapters ADD COLUMN {col} {typ}")

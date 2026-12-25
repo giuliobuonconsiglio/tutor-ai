@@ -140,6 +140,7 @@ const quote = (sheet, a, b) => {                            // testo di un tratt
 
 async function open() {
     const turn = ++loading;
+    placed = false;
     for (const s of sheets) s.close?.();
     sheets = [];
     if (!args.file) return openText();
@@ -492,11 +493,13 @@ addEventListener("keydown", (e) => {
 });
 
 // posizione di lettura: si riprende da dove si era, capitolo per capitolo
+let placed = false;                                         // finché il capitolo non è al suo posto, gli scorrimenti non sono di chi legge
 const place = () => `lettore:${args.cid}:${args.file ? "pdf" : "testo"}`;
 function restore() {
     let k = 0;
     try { k = +localStorage.getItem(place()) || 0; } catch { /* memoria non disponibile */ }
     main.scrollTop = k * main.scrollHeight;
+    placed = true;
     where();
 }
 function where() {
@@ -505,9 +508,11 @@ function where() {
 }
 let wait = 0;
 main.addEventListener("scroll", () => {
+    if (!placed) return;
     where();
+    const key = place(), k = (main.scrollTop / Math.max(1, main.scrollHeight)).toFixed(5);        // adesso: tra un attimo il capitolo può essere un altro
     clearTimeout(wait);
-    wait = setTimeout(() => { try { localStorage.setItem(place(), (main.scrollTop / Math.max(1, main.scrollHeight)).toFixed(5)); } catch { /* idem */ } }, 250);
+    wait = setTimeout(() => { try { localStorage.setItem(key, k); } catch { /* idem */ } }, 250);
 }, { passive: true });
 
 let width = 0;

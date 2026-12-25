@@ -1,7 +1,7 @@
-Mac: Concentrazione, la webcam segue i tuoi occhi e quando ti distrai ti richiama con meme, video e suoni, anche tutti insieme
-Statistiche del tempo concentrato e non concentrato
 Niente più picco di ripetizioni prima degli esami: un solo ripasso finale per argomento, distribuito nell'ultima settimana
-Simulazione d'esame: il commissario legge le domande ad alta voce, con la voce del Mac o con una più naturale da scaricare
-Ripassi adattati a te: quando i ripassi saranno abbastanza, l'app potrà calcolare i parametri dal tuo storico (in Opzioni)
-Sbobine: con un componente facoltativo l'app legge anche pagine scansionate, tabelle e PowerPoint
+Simulazione d'esame: il commissario legge le domande ad alta voce, con una voce naturale da scaricare (su Mac anche con quella del computer)
 Priorità degli argomenti: le scegli con un clic in «Piano» e, se vuoi, le fai contare nel piano (di norma non spostano nulla)
+Sbobine: con un componente facoltativo l'app legge anche pagine scansionate, tabelle e PowerPoint
+Ripassi adattati a te: quando i ripassi saranno abbastanza, l'app potrà calcolare i parametri dal tuo storico (solo su Mac, in Opzioni)
+Se una valutazione non riesce, ora vedi il motivo e puoi riprovare senza registrare di nuovo
+Concentrazione (solo Mac): la webcam segue i tuoi occhi e ti richiama quando ti distrai. Richiede l'app nuova: scaricala da GitHub e sostituisci quella in Applicazioni

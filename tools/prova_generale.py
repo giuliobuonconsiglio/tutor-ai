@@ -192,7 +192,7 @@ def repeat(app):
     ev = json.loads(ev)
     log(f"voto {voto}/30, {tot:.0f}/100; trascrizione: {ann[:300]}")
     log("domande del professore:", ev.get("domande_del_professore"))
-    ex = pg.locator('[data-testid="stExpander"]').filter(has_text=re.compile(r"1\. ")).filter(has=pg.locator("summary")).first
+    ex = pg.locator('[data-testid="stExpander"]').filter(has=pg.locator("summary").filter(has_text=re.compile(r"1\. "))).first
     ex.locator("summary").click()
     time.sleep(1)
     app.record(speech(sentences(text, 4, 30)), scope=ex)
@@ -212,6 +212,9 @@ def repeat(app):
     assert db("SELECT COUNT(*) FROM revlog")[0][0] == before + 1, "ripasso non registrato"
     log("ripasso registrato:", db("SELECT rating, kind, due, scheduled_days, voto FROM revlog ORDER BY id DESC LIMIT 1"))
     app.photo("dopo-il-voto")
+    for page in ("Statistiche", "Consumo token", "Tutti gli esami"):
+        app.go(page)
+        app.photo("poi-" + page.replace(" ", "_"))
 
 
 def oral(app):

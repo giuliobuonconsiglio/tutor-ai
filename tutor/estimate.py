@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from . import checkpoint, srs, usage
+from . import checkpoint, sezioni, srs, usage
 
 TOKENS_PER_WORD = 1.6        # italiano, stima prudente
 SYSTEM_RUBRIC_TOKENS = 3500  # istruzioni + griglia: uguali a ogni chiamata → spesso in cache
@@ -19,6 +19,7 @@ METRICS_TOKENS = 500
 OUTPUT_TOKENS = 3000         # giudizio JSON + ragionamento del modello
 SPOKEN_RATIO = 0.8           # la ripetizione orale è di solito un po' più corta del testo
 MARGIN = 1.2
+SPLIT_OUTPUT = 100           # titoli e numeri di frase per ogni tratto senza titoli
 CHECK_SYSTEM_TOKENS = 700    # istruzioni di un checkpoint
 CHECK_OUTPUT = 600           # punti mancati, con passaggio e domanda (senza ragionamento)
 CHECK_POINTS = 60            # un punto mancato nel ripasso di fine argomento: domanda, passaggio e risposta
@@ -55,11 +56,16 @@ def checkpoint_tokens(chapters: list[dict]) -> dict:
         if c.get("suspended") or c.get("due"):
             continue
         words = len(c["text"].split())
-        n = max(1, round(words / checkpoint.section_words(c, o["pagine"])))
+        n = max(1, len(sezioni.plan(c["text"], 0, o["sezioni"])))
         calls += n + 1
         hit += (n + 1) * CHECK_SYSTEM_TOKENS
         miss += words * TOKENS_PER_WORD * (1 + SPOKEN_RATIO) + n * 3 * CHECK_POINTS
         out += (n + 1) * per_call
+        if long := sezioni.long_parts(c["text"]):               # divisione dei tratti senza titoli, una volta sola
+            calls += 1
+            hit += CHECK_SYSTEM_TOKENS
+            miss += sum(sezioni.words(c["text"][a:b]) for a, b in long) * TOKENS_PER_WORD * 1.1
+            out += SPLIT_OUTPUT * len(long)
     return {"cache_hit": hit, "cache_miss": miss, "output": out, "chiamate": round(calls)}
 
 

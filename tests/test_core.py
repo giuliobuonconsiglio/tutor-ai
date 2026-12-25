@@ -1933,13 +1933,13 @@ def test_pomodoro_never_leaves_the_mac_awake(monkeypatch):
 
 
 # ------------------------------------------------------------------ checkpoint
-def _check_exam(tmp_path, monkeypatch, pages=1.0):
+def _check_exam(tmp_path, monkeypatch, size="brevi"):
     from tutor import checkpoint, deepseek
     monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "settings.json")
     con, e, ca, *_ = _pdf_exam(tmp_path, monkeypatch)
-    part = lambda name, n: f"{name}\n" + "\n".join(f"Il {name.lower()} numero {k} si riconosce dal segno {k * 13} e si tratta con il farmaco {k * 7}." for k in range(n))
-    db.update_chapter(con, ca, text="\n".join([part("Quadro", 12), part("Esame", 11), part("Rimedio", 12)]), pages=3)
-    checkpoint.save_options(pagine=pages)
+    part = lambda name, n: f"{name.upper()}\n" + "\n".join(f"Il {name.lower()} numero {k} si riconosce dal segno {k * 13} e si tratta con il farmaco {k * 7}." for k in range(n))
+    db.update_chapter(con, ca, text="\n".join([part("Colera", 12), part("Tetano", 11), part("Morbillo", 12)]), pages=3)
+    checkpoint.save_options(sezioni=size)
     return con, e, db.chapter(con, ca), checkpoint
 
 
@@ -1948,27 +1948,24 @@ def test_checkpoint_sections_follow_titles_and_skip_what_is_not_asked(tmp_path, 
     con, e, ch, ck = _check_exam(tmp_path, monkeypatch)
     text = ch["text"]
     s = ck.sections(con, ch)
-    assert s["di"] == 3 and s["n"] == 1 and text[s["ora"][1]:].startswith("Esame\n")
+    assert s["di"] == 3 and s["n"] == 1 and text[s["ora"][1]:].startswith("TETANO\n")
     a, b = s["ora"]
     ck.save(con, ch, a, b, "da solo", seen=True)
-    mid = text[b:text.index("Rimedio\n")]
+    mid = text[b:text.index("MORBILLO\n")]
     reader.save_marks(con, ch, [_mark(1, "non_chiesto", None, mid, b)])
     s = ck.sections(con, ch)
-    assert s["di"] == 2 and text[s["ora"][0]:].startswith("Rimedio\n")            # la sezione che non chiedono si salta da sola
-    ck.save_options(pagine=0.5)
-    assert ck.sections(con, ch)["di"] == 3 and len(ck.sections(con, ch)["fatte"]) == 1    # la nuova lunghezza vale da qui in poi
+    assert s["di"] == 2 and text[s["ora"][0]:].startswith("MORBILLO\n")            # la sezione che non chiedono si salta da sola
+    ck.save_options(sezioni="lunghe")
+    assert ck.sections(con, ch)["di"] == 2 and len(ck.sections(con, ch)["fatte"]) == 1    # la nuova lunghezza non tocca quelle fatte
     db.update_chapter(con, ch["id"], text="Titolo nuovo\n" + text)
     assert ck.sections(con, db.chapter(con, ch["id"]))["fatte"] == []
-    flat = "parola " * 1000
-    end = ck.cut(flat, 0, 200)
-    assert 190 <= len(flat[:end].split()) <= 210 and ck.cut("breve", 0, 200) == 5
 
 
 def test_checkpoint_sends_one_section_and_brings_back_only_missed_points(tmp_path, monkeypatch):
     from tutor import deepseek, reader
     con, e, ch, ck = _check_exam(tmp_path, monkeypatch)
     text, (a, b) = ch["text"], ck.sections(con, ch)["ora"]
-    line = lambda k: f"Il quadro numero {k} si riconosce dal segno {k * 13}"
+    line = lambda k: f"Il colera numero {k} si riconosce dal segno {k * 13}"
     reader.save_marks(con, ch, [_mark(1, "non_chiesto", None, line(4), text.index(line(4))), _mark(2, "importante", None, line(6), text.index(line(6)))])
     seen = {}
 
@@ -1979,16 +1976,16 @@ def test_checkpoint_sends_one_section_and_brings_back_only_missed_points(tmp_pat
                       "errori": [{"detto": "farmaco 9", "corretto": "farmaco 7", "citazione": "si tratta con il farmaco 7", "domanda": "Quale farmaco?"}], "commento": "Bene."})
     monkeypatch.setattr(deepseek, "json_call", fake)
     res = ck.check(con, ch, a, b, "ho detto questo")
-    assert line(4) not in seen["user"] and "Esame" not in seen["user"] and "[[IMPORTANTE]]" in seen["user"] and "[…]" in seen["system"]
+    assert line(4) not in seen["user"] and "Tetano" not in seen["user"] and "[[IMPORTANTE]]" in seen["user"] and "[…]" in seen["system"]
     assert seen["kw"]["purpose"] == "checkpoint"
     assert [p["tipo"] for p in res["punti"]] == ["errore", "manca", "manca"]
     assert ck.passage(ch, res["punti"][1]) == line(2) and res["punti"][2]["start"] is None
     ck.save(con, ch, a, b, "deepseek", "ho detto questo", res["punti"], res["commento"])
     row = ck.rows(con, ch)[0]
     assert not row["seen"]
-    ck.add_missed(con, ch, row, [line(8), line(8), "Esame"])                      # doppione e passaggio di un'altra sezione: non entrano
+    ck.add_missed(con, ch, row, [line(8), line(8), "Tetano"])                      # doppione e passaggio di un'altra sezione: non entrano
     row = ck.rows(con, ch)[0]
-    assert len(row["points"]) == 4 and ck.cue(ch, row["points"][3]).startswith("Come continua: «Il quadro")
+    assert len(row["points"]) == 4 and ck.cue(ch, row["points"][3]).startswith("Come continua: «Il colera")
     reader.save_marks(con, ch, [_mark(3, "non_chiesto", None, line(8), text.index(line(8)))])
     left = ck.missed(con, ch, [row])
     assert len(left) == 3                                                         # segnato dopo come non chiesto: non torna
@@ -2003,18 +2000,71 @@ def test_checkpoint_sends_one_section_and_brings_back_only_missed_points(tmp_pat
 
 def test_checkpoint_cost_only_for_new_chapters(tmp_path, monkeypatch):
     from tutor import estimate
-    con, e, ch, ck = _check_exam(tmp_path, monkeypatch, 2.0)
-    new = {"text": "parola " * 4800, "pages": 10, "due": None, "planned_date": "2026-01-01"}
+    con, e, ch, ck = _check_exam(tmp_path, monkeypatch, "medie")
+    new = {"text": "Una frase di sei parole qui. " * 800, "pages": 10, "due": None, "planned_date": "2026-01-01"}
     monkeypatch.setattr(estimate, "measured_output", lambda *a, **k: None)
     tok = lambda chs: estimate.exam_tokens(chs, date(2026, 2, 10), dict(db.DEFAULT_OPTIONS), today=date(2026, 1, 1))
     t = tok([new, dict(new, due="2026-01-05")])
-    assert t["checkpoint"]["chiamate"] == 6
+    assert t["checkpoint"]["chiamate"] == 8                                       # 6 sezioni, la divisione e i punti mancati
     ck.save_options(deepseek=False)
     off = tok([new])
     assert off["checkpoint"]["chiamate"] == 0
     ck.save_options(deepseek=True)
     more = estimate.exam_cost(tok([new]), "deepseek-flash")[1] / estimate.exam_cost(off, "deepseek-flash")[1]
     assert 1.05 < more < 1.35
+
+
+def test_sections_find_titles_inside_lines():
+    from tutor import sezioni as z
+    text = ("CAPITOLO 9 MIASTENIA GRAVIS La malattia colpisce la giunzione. Epidemiologia\nSi tratta di una malattia rara. Mario Rossi 12\n\n"
+            "SINDROME DI LAMBERT-EATON È dovuta ad anticorpi; la TC del torace serve SEMPRE per il tumore. Mario Rossi 13\n\nNel siero si cercano gli anticorpi. "
+            "Inoltre, i pazienti con Il dubbio ripetono. Mario Rossi 14\n\nTERAPIA Si usa la piridostigmina, come nella miastenia di Lambert e di Eaton, e si cerca sempre un tumore del polmone.")
+    assert [(n, lv) for _, _, n, lv in z.titles(text)] == [("MIASTENIA GRAVIS", 1), ("Epidemiologia", 3), ("SINDROME DI LAMBERT-EATON", 1), ("TERAPIA", 2)]
+    b = text.index("SINDROME")
+    assert z.name(text, b, len(text)) == "Sindrome di Lambert-Eaton, Terapia"
+    assert z.name(text, text.index("TERAPIA"), len(text)) == "Sindrome di Lambert-Eaton · Terapia"
+
+
+def test_sections_cut_long_text_between_sentences():
+    from tutor import sezioni as z
+    topic = lambda w: " ".join(f"La {w} {k} dipende dalla {w} centrale e dal nucleo {w} laterale." for k in range(45))
+    text = f"{topic('retina')} {topic('coclea')} {topic('milza')}"
+    plan = z.plan(text, 0, "medie")
+    assert [text[a:a + 9] for a, _ in plan] == ["La retina", "La coclea", "La milza "] and plan[-1][1] == len(text)
+    assert z.plan(text, plan[0][1], "medie") == plan[1:]                            # finita una sezione, le altre non si spostano
+    sizes = [z.words(text[a:b]) for a, b in z.plan(text, 0, "brevi")]
+    assert max(sizes) <= 500 and len(sizes) > 3
+    flat = "parola " * 3000
+    assert all(100 <= z.words(flat[a:b]) <= 900 for a, b in z.plan(flat, 0, "medie")) and z.plan("breve", 0, "medie") == ((0, 5),)
+
+
+def test_sections_ask_deepseek_once_and_check_the_numbers(tmp_path, monkeypatch):
+    from tutor import deepseek, sezioni as z
+    con, e, ch, ck = _check_exam(tmp_path, monkeypatch, "medie")
+    assert not ck.to_split(con, ch)                                                 # ha i titoli: DeepSeek non serve
+    text = " ".join(f"La frase numero {k} parla di un organo e della sua funzione." for k in range(150))
+    db.update_chapter(con, ch["id"], text=text)
+    ch = db.chapter(con, ch["id"])
+    calls = []
+
+    def fake(system, user, check, **kw):
+        calls.append(kw)
+        assert "[150] La frase numero 149" in user
+        for wrong in ([{"frase": 151, "titolo": "x"}], [{"frase": n, "titolo": "x"} for n in range(10, 140, 10)]):
+            with pytest.raises(ValueError):
+                check({"argomenti": wrong})
+        return check({"argomenti": [{"frase": 1, "titolo": "Inizio"}, {"frase": 41, "titolo": "Cuore"}, {"frase": 95, "titolo": "Rene"}]})
+    monkeypatch.setattr(deepseek, "json_call", fake)
+    assert ck.to_split(con, ch)
+    z.find(con, ch)
+    assert not ck.to_split(con, ch) and len(calls) == 1 and calls[0]["thinking"] is False
+    a, b = ck.sections(con, ch)["ora"]
+    assert text[b:].startswith("La frase numero 40 ") and ck.title(con, ch, b, len(text)) == "Cuore, Rene"
+    ck.save_options(deepseek=False)
+    assert not ck.to_split(con, ch) and ck.title(con, ch, b, len(text)) == ""
+    db.update_chapter(con, ch["id"], text=text + " Una frase nuova in fondo.")
+    ck.save_options(deepseek=True)
+    assert ck.to_split(con, db.chapter(con, ch["id"]))                              # il testo è cambiato: si richiede
 
 
 def test_compare_priorities_is_fair(tmp_path):

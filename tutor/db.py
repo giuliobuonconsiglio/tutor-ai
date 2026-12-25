@@ -150,6 +150,11 @@ CREATE TABLE IF NOT EXISTS marks (        -- parti importanti e parti non chiest
     text TEXT NOT NULL,
     at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS splits (  -- cambi di argomento trovati da DeepSeek nei tratti senza titoli, vedi sezioni.py
+    chapter_id INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+    sig TEXT NOT NULL,              -- impronta del testo dell'argomento
+    cuts_json TEXT NOT NULL         -- [[posizione, titolo], …]
+);
 CREATE TABLE IF NOT EXISTS checkpoints (  -- sezioni ripetute mentre si studia, vedi checkpoint.py
     id INTEGER PRIMARY KEY,
     chapter_id INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,

@@ -345,10 +345,14 @@ Il codice è in `tutor/reader.py` e `tutor/reader_ui/`; le pagine le disegna pdf
 
 ### Checkpoint
 
-Con *Checkpoint* acceso leggi una sezione alla volta (circa 2 pagine, regolabile): a fine sezione il testo si copre, ripeti a voce o per iscritto ciò che ricordi e
+Con *Checkpoint* acceso leggi una sezione alla volta: a fine sezione il testo si copre, ripeti a voce o per iscritto ciò che ricordi e
 DeepSeek, che riceve solo quella sezione senza le parti che non chiedono, dice in breve che cosa manca, con il rimando al punto della sbobina. Senza DeepSeek confronti tu
 con il testo e segni con *Mi mancava* le frasi dimenticate. A fine argomento tornano solo i punti mancati, poi c'è la ripetizione orale completa. I checkpoint
 non danno voti e non contano come ripassi; negli argomenti già studiati partono spenti. Il loro costo è nella stima in *DeepSeek*. Il codice è in `tutor/checkpoint.py`.
+
+Le sezioni non vanno a pagine ma ad argomenti (`tutor/sezioni.py`): seguono i titoli della sbobina, uniscono i pezzi brevi e, nei tratti lunghi senza titoli,
+si fermano dove cambia il discorso. Questi punti li sceglie DeepSeek tra le frasi numerate, una volta sola per argomento; se è spento o non risponde, l'app confronta
+le parole prima e dopo ogni frase (sul modello di TextTiling, Hearst 1997). In *Regola* scegli sezioni brevi, medie o lunghe.
 
 ## 👁️ Concentrazione (solo app per Mac)
 

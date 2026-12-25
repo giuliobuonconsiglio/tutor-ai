@@ -343,7 +343,7 @@ def nothing_left(con, ch: dict) -> bool:
 # ------------------------------------------------------------------ finestra di lettura
 def view(con, ch: dict, ack: str, text_mode: bool, key: str, check: dict | None = None):
     """Il lettore. Ritorna {"cid", "seq", "marks"} quando i segni cambiano. ack: l'ultimo seq già salvato.
-    check: la sezione del checkpoint, {"n", "di", "fine", "fase": «leggi», «rivedi» o «finito», "punti": [{"id", "start", "end"}], "vai": {"id", "volta"}};
+    check: la sezione del checkpoint, {"n", "di", "fine", "titolo", "fase": «leggi», «rivedi» o «finito», "punti": [{"id", "start", "end"}], "vai": {"id", "volta"}};
     dopo «fine» il testo è coperto, e la risposta può avere anche "fai" («ripeti», «avanti», o «mancato» con "testi")."""
     if check:
         text, end = ch["text"], check["fine"]

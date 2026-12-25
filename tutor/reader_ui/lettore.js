@@ -398,7 +398,7 @@ function sill() {                                           // la soglia, con il
     b.className = "pieno";
     b.textContent = c.fase === "rivedi" ? next() : "Copri il testo e ripeti";
     b.onclick = go;
-    d.append(c.di ? `Fine della sezione ${c.n} di ${c.di}` : "", b);
+    d.append(c.di ? `Fine della sezione ${c.n} di ${c.di}${c.titolo ? `: ${c.titolo}` : ""}` : "", b);
     return d;
 }
 const next = () => (ck().ultima ? "Continua" : "Sezione successiva");
@@ -441,6 +441,7 @@ function step() {                                           // pulsante in alto,
     const c = ck(), b = $("passo"), review = c?.fase === "rivedi";
     b.hidden = c?.fase !== "leggi";
     if (!b.hidden) b.textContent = `Ripeti · ${c.n} di ${c.di}`;
+    b.title = c?.titolo ?? "";
     document.querySelector('[data-tool="mancato"]').hidden = !review;
     if (!review && tool === "mancato") pick("leggi");
     const e = edge(), last = c && c.fase !== "finito" && (c.ultima || (e && e.k === sheets.length - 1 && sheets[e.k].low));

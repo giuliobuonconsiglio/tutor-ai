@@ -1,7 +1,7 @@
 """Checkpoint mentre si studia in «Leggi»: leggi una sezione, il testo si copre, ripeti ciò che ricordi, controlla che cosa manca.
 
-Metodo «leggi, ripeti, rivedi» (McDaniel, Howard ed Einstein, 2009). Le sezioni non sono fissate prima: ognuna parte dove finisce l'ultima
-fatta, così si può cambiare la lunghezza a metà argomento. Le parti segnate «non chiesto» non arrivano a DeepSeek e non contano; una sezione che è
+Metodo «leggi, ripeti, rivedi» (McDaniel, Howard ed Einstein, 2009). Le sezioni finiscono dove cambia il discorso (sezioni.py) e ognuna parte dove
+finisce l'ultima fatta, così si può cambiare la lunghezza a metà argomento. Le parti segnate «non chiesto» non arrivano a DeepSeek e non contano; una sezione che è
 quasi tutta così si salta da sola. A fine argomento tornano solo i punti mancati. Niente di questo è un ripasso: voti, FSRS ed errori non cambiano.
 """
 from __future__ import annotations
@@ -10,10 +10,9 @@ import hashlib
 import json
 import re
 
-from . import db, deepseek, planner, reader
+from . import db, deepseek, reader, sezioni
 
-DEFAULTS = {"attivi": True, "pagine": 2.0, "deepseek": True}
-SIZES = (0.5, 1.0, 2.0, 3.0, 4.0)
+DEFAULTS = {"attivi": True, "sezioni": "medie", "deepseek": True}
 MAX_POINTS = 5
 SKIPPED = 0.9               # sezione segnata «non chiesto» oltre questa quota: si salta
 
@@ -27,39 +26,18 @@ def save_options(**kw):
 
 
 # ------------------------------------------------------------------ sezioni
-_BULLET = re.compile(r"[-–*•▪●○]|\d+[.)]\s|[a-z][.)]\s")
+def _extra(con, ch: dict) -> tuple:
+    return (sezioni.stored(con, ch) or ()) if options()["deepseek"] else ()
 
 
-def section_words(ch: dict, pages: float) -> int:
-    return max(60, round(pages * planner.words(ch["text"]) / max(planner.page_count(ch), 0.1)))
+def to_split(con, ch: dict) -> bool:
+    """Ha tratti lunghi senza titoli, e DeepSeek non li ha ancora divisi."""
+    return options()["deepseek"] and bool(sezioni.long_parts(ch["text"])) and sezioni.stored(con, ch) is None
 
 
-def cut(text: str, start: int, size: int) -> int:
-    """Fine della sezione che comincia a start: il confine di paragrafo più vicino a size parole, meglio se prima di un titolo."""
-    rest = [(m.start(), m.end()) for m in re.finditer(r"\S+", text[start:])]
-    if len(rest) <= 1.5 * size:
-        return len(text)
-    lines, n = [], 0
-    for m in re.finditer(r"[^\n]*\n|[^\n]+", text[start:]):
-        lines.append((m.start(), n, m.group().strip()))
-        n += len(m.group().split())
-    best, cost, last = None, 9.0, ""
-    for i, (at, before, line) in enumerate(lines):
-        far = abs(before - size) / size
-        if line and last and far <= 0.45:
-            title = len(line) < 70 and line[0].isupper() and line[-1] not in ".;,:" and last[-1] in ".:;!?)" and not _BULLET.match(line)
-            closed = last[-1] in ".!?" and not line[0].islower()
-            table = line[0] == "|" == last[0]
-            c = far + (0 if title else 0.35 if closed and not _BULLET.match(line) else 0.6 if closed or _BULLET.match(line) else 1) + (2 if table else 0)
-            if c < cost:
-                best, cost = at, c
-        last = line or last
-    if best is None or cost >= 1:                # nessun paragrafo lì vicino: fine di una frase, o almeno di una parola
-        dots = [k for k in range(int(size * 0.7), min(int(size * 1.3), len(rest) - 1)) if text[start + rest[k][1] - 1] in ".!?"]
-        k = min(dots, key=lambda k: abs(k - size)) if dots else size - 1
-        if best is None or dots:
-            best = rest[k + 1][0]
-    return start + best
+def title(con, ch: dict, a: int, b: int) -> str:
+    """Di che cosa parla la sezione; vuoto se non si sa."""
+    return sezioni.name(ch["text"], a, b, _extra(con, ch))
 
 
 def _sig(text: str) -> str:
@@ -85,12 +63,8 @@ def _quota(runs: list, text: str, a: int, b: int) -> float:
 def sections(con, ch: dict) -> dict:
     """{"fatte": righe, "ora": (inizio, fine) o None se l'argomento è finito, "n": numero della sezione, "di": quante in tutto}"""
     done, text, (runs, _) = rows(con, ch), ch["text"], reader.runs(con, ch)
-    size, at, todo = section_words(ch, options()["pagine"]), max((r["stop"] for r in done), default=0), []
-    while text[at:].strip():
-        end = cut(text, at, size)
-        if _quota(runs, text, at, end) < SKIPPED:
-            todo.append((at, end))
-        at = end
+    at = max((r["stop"] for r in done), default=0)
+    todo = [(a, b) for a, b in sezioni.plan(text, at, options()["sezioni"], _extra(con, ch)) if _quota(runs, text, a, b) < SKIPPED]
     return {"fatte": done, "ora": todo[0] if todo else None, "n": len(done) + bool(todo), "di": len(done) + len(todo)}
 
 

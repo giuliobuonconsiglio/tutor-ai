@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, confronto, ritmo, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro, checkpoint
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, confronto, ritmo, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro, checkpoint, sezioni
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -3547,14 +3547,22 @@ def check_controls(ch: dict) -> bool:
                    help="A fine sezione il testo si copre, ripeti ciò che ricordi e controlli che cosa manca. Non conta come ripasso.")
     if on:
         with st.popover("Regola", icon=":material/tune:"):
-            st.select_slider("Pagine per sezione", checkpoint.SIZES, o["pagine"], format_func=lambda x: f"{x:g}".replace(".", ","), key="ck_size",
-                             on_change=lambda: checkpoint.save_options(pagine=ss["ck_size"]), help="Vale dalla sezione che stai leggendo; quelle già fatte restano.")
+            st.segmented_control("Lunghezza delle sezioni", list(sezioni.SIZES), default=o["sezioni"], format_func=str.capitalize, key="ck_size", required=True,
+                                 on_change=lambda: checkpoint.save_options(sezioni=ss["ck_size"]),
+                                 help="Le sezioni seguono i titoli della sbobina e i cambi di argomento: qui scegli quanto unire o dividere. "
+                                      "Vale dalla sezione che stai leggendo; quelle già fatte restano.")
             st.toggle("Controlla con DeepSeek", o["deepseek"] and has_key(), key="ck_ai", disabled=not has_key(),
                       on_change=lambda: checkpoint.save_options(deepseek=ss["ck_ai"]),
-                      help="Se è spento confronti tu con il testo e segni le frasi che ti mancavano: non consuma niente.")
+                      help="Trova anche i cambi di argomento dove la sbobina non ha titoli, una volta sola. Se è spento confronti tu con il testo e segni "
+                           "le frasi che ti mancavano: non consuma niente.")
             if checkpoint.rows(con, ch):
                 st.button("Ricomincia i checkpoint di questo argomento", icon=":material/restart_alt:", on_click=check_restart, args=(ch["id"],))
     return on
+
+
+def check_name(name: str) -> str:
+    """Il titolo viene dalla sbobina: i suoi simboli non devono diventare formattazione."""
+    return re.sub(r"([\\`*_\[\]$~:#])", r"\\\1", name)
 
 
 def check_restart(cid: int):
@@ -3566,6 +3574,13 @@ def check_restart(cid: int):
 def check_card(ch: dict) -> tuple[bool, dict | None]:
     """Il riquadro sopra il lettore, secondo il momento. Ritorna (testo coperto?, che cosa deve mostrare il lettore)."""
     ss, cid = st.session_state, ch["id"]
+    if has_key() and cid not in ss.setdefault("ck_split", set()) and checkpoint.to_split(con, ch):
+        ss["ck_split"].add(cid)             # se non riesce non si riprova a ogni clic: valgono i confini trovati dall'app
+        try:
+            with st.spinner("Divido l'argomento in sezioni…"):
+                sezioni.find(con, ch)
+        except Exception as e:
+            st.caption(f"DeepSeek non ha diviso l'argomento, l'ho diviso senza: {deepseek.explain_error(e)}")
     s = checkpoint.sections(con, ch)
     done, now = s["fatte"], s["ora"]
     if ss.get("ck_open") not in (cid, None):
@@ -3582,7 +3597,7 @@ def check_card(ch: dict) -> tuple[bool, dict | None]:
         if not done:
             st.caption(f"Leggi fino al segno di fine sezione (sono {s['di']}), poi copri il testo e ripeti ciò che ricordi."
                        if s["di"] > 1 else "Leggi l'argomento, poi copri il testo e ripeti ciò che ricordi.")
-        return False, {"n": s["n"], "di": s["di"], "fine": now[1], "fase": "leggi", "punti": []}
+        return False, {"n": s["n"], "di": s["di"], "fine": now[1], "titolo": checkpoint.title(con, ch, *now), "fase": "leggi", "punti": []}
     left = checkpoint.missed(con, ch, done)
     if ss.get("ck_open") and left:
         check_final(ch, left)
@@ -3659,6 +3674,8 @@ def check_recite(ch: dict, now: tuple[int, int], s: dict):
     ss, (a, b) = st.session_state, now
     with st.container(border=True, key="vetro_checkpoint"):
         st.caption(f"Sezione {s['n']} di {s['di']} · testo coperto")
+        if name := checkpoint.title(con, ch, a, b):
+            st.markdown(f"**{check_name(name)}**")
         st.markdown("### Che cosa ricordi?\nRipeti i punti principali con parole tue. Basta un minuto.")
         got = check_compare(f"{ch['id']}_{a}", lambda heard: checkpoint.check(con, ch, a, b, heard), skip=lambda: check_skip(ch, a, b))
     if got:
@@ -3716,7 +3733,8 @@ def check_review(ch: dict, row: dict, n: int, total: int, more: bool) -> dict:
     items = [(f"{row['id']}_{i}", p, row, i) for i, p in checkpoint.visible(con, ch, row)]
     ai = row["mode"] == "deepseek"
     with st.container(border=True, key="vetro_checkpoint"):
-        st.caption(f"Sezione {n} di {total}")
+        name = checkpoint.title(con, ch, row["start"], row["stop"])
+        st.caption(f"Sezione {n} di {total}" + (f" · {check_name(name)}" if name else ""))
         k = len(items)
         if ai:
             st.markdown("### " + ("C'è tutto l'essenziale" if not k else "Da rivedere: 1 punto" if k == 1 else f"Da rivedere: {k} punti"))
@@ -3732,7 +3750,7 @@ def check_review(ch: dict, row: dict, n: int, total: int, more: bool) -> dict:
         with st.container(horizontal=True):
             st.button("Sezione successiva" if more else "Continua", type="primary", key=f"ck_next{row['id']}", on_click=checkpoint.set_seen, args=(con, row["id"]))
             st.button("Ripeti di nuovo questa sezione", key=f"ck_redo{row['id']}", on_click=check_redo, args=(row["id"], ch["id"]))
-    return {"n": n, "di": total, "fine": row["stop"], "fase": "rivedi", **look}
+    return {"n": n, "di": total, "fine": row["stop"], "titolo": name, "fase": "rivedi", **look}
 
 
 def check_final(ch: dict, left: list[dict]):

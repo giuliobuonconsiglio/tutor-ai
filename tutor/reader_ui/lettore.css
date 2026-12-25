@@ -14,7 +14,10 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover { background: var
 svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .campione { width: 18px; height: 14px; border-radius: 3px; background: #ffe48a; border-bottom: 3px solid var(--giallo-riga); }
 .campione.non_chiesto { background: linear-gradient(transparent 6px, #6d6a65 6px 8px, transparent 8px), #dddbd7; border: 0; }
+.campione.mancato { background: rgb(224 92 60 / 0.25); border-bottom: 3px solid #c8482a; }
 .spazio { flex: 1; }
+button[hidden] { display: none; }
+.pieno, .pieno:hover:not(:disabled) { background: var(--scelto); color: #fff; font-weight: 600; }
 #dove { color: var(--tenue); font-size: 13px; font-variant-numeric: tabular-nums; }
 #zoom { min-width: 58px; justify-content: center; font-variant-numeric: tabular-nums; }
 
@@ -44,14 +47,25 @@ body[data-tool="importante"] .numero button, body[data-tool="non_chiesto"] .nume
 .segni .importante, .prova .importante { background: var(--giallo); border-bottom: 2px solid var(--giallo-riga); mix-blend-mode: multiply; }
 .segni .non_chiesto, .prova .non_chiesto { background: linear-gradient(transparent calc(50% - 1px), var(--riga) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)), var(--velo); }
 .testo .segni .non_chiesto { background: linear-gradient(transparent calc(50% - 1px), var(--riga) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)), #e9e7e3; }
+.segni .mancato, .prova .mancato { background: rgb(224 92 60 / 0.2); border-bottom: 2px solid #c8482a; mix-blend-mode: multiply; }
+.segni .qui { background: rgb(224 92 60 / 0.42); }
 .prova { z-index: 3; }
 .prova .togli { background: rgb(200 60 50 / 0.25); }
 body:not([data-tool="leggi"]) main { cursor: text; user-select: none; -webkit-user-select: none; }
 body:not([data-tool="leggi"]) .foglio { touch-action: none; }
 body[data-tool="togli"] main { cursor: pointer; }
 
+/* checkpoint: il testo dopo la sezione è coperto */
+.coperta { position: absolute; z-index: 6; background: #f4f2ee; cursor: default; }
+.coperta.riga-sola { background: #e6e3dd; border-radius: 3px; }
+.soglia { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; padding: 16px; color: #2c2c2b; border-top: 2px dashed rgb(30 50 60 / 0.25); }
+.soglia button { --scelto: #12788a; }
+.foglio > .soglia { position: absolute; left: 0; right: 0; z-index: 7; background: #f4f2ee; }
+main > .soglia { margin: 0 auto 24px; max-width: 48rem; color: var(--testo); border: 0; }
+
 #avviso { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: 90%; padding: 9px 16px; border-radius: 14px; background: #2c2c2b; color: #fff; font-size: 14px; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 9; }
 #avviso.on { opacity: 0.95; }
 .vuota { padding: 40px; text-align: center; color: var(--tenue); }
+@media (max-width: 1100px) { #annulla span { display: none; } header button { padding: 0 9px; } #zoom { min-width: 48px; } }
 @media (max-width: 700px) { main { padding: 8px; } .testo { padding: 24px 18px; } #dove { display: none; } button { padding: 0 10px; } }
 @media (prefers-reduced-motion: reduce) { #avviso { transition: none; } }

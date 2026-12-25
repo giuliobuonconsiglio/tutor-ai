@@ -32,7 +32,7 @@ def refresh_code():
 
 
 refresh_code()
-from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro
+from tutor import config, db, deepseek, evaluate, fluency, planner, srs, text_extract, updates, usage, estimate, agenda, adapt, simulate, cardinfo, multi, oral, mistakes, asked, sheets, release, concentrazione, voce, memoria, lettore, reader, pomodoro, checkpoint
 from tutor.transcribe import transcribe, model_ready, download_model, model_name
 
 st.set_page_config(page_title="Tutor AI", page_icon=":material/stethoscope:", layout="wide")
@@ -1477,7 +1477,9 @@ def page_deepseek(ex=None):
         st.dataframe(pd.DataFrame(rows_), hide_index=True, width="stretch",
                      column_config={"In uso": st.column_config.CheckboxColumn()})
         st.caption(
-            f"Circa {t['valutazioni']} valutazioni fino all'esame (prima ripetizione + ripassi FSRS + 20% di margine), "
+            f"Circa {t['valutazioni']} valutazioni fino all'esame (prima ripetizione + ripassi FSRS + 20% di margine)"
+            + (f" e {t['checkpoint']['chiamate']} checkpoint in «Leggi» (compresi nel totale: ${ck[0]:.2f}–{ck[1]:.2f} con il modello in uso)"
+               if t["checkpoint"]["chiamate"] and (ck := estimate.exam_cost(t["checkpoint"], cm)) else "") + ", "
             f"{(t['cache_hit'] + t['cache_miss']) / 1e6:.2f} M token di input e {t['output'] / 1e6:.2f} M di output"
             + (" (output calibrato sulle tue valutazioni reali)" if t["output_misurato"] else "") + ". "
             "Prezzi dal listino ufficiale https://api-docs.deepseek.com/quick_start/pricing (modificabili in «Consumo token»). "
@@ -3243,6 +3245,13 @@ def read_save():
     if got and got["seq"] != ss.get("rd_ack") and (ch := db.chapter(con, got["cid"])):
         reader.save_marks(con, ch, got["marks"])
         ss["rd_ack"] = got["seq"]
+        done = checkpoint.rows(con, ch) if got.get("fai") else []
+        if got.get("fai") == "ripeti":
+            ss["ck_open"] = ch["id"]
+        elif got.get("fai") == "avanti" and done:
+            checkpoint.set_seen(con, done[-1]["id"])
+        elif got.get("fai") == "mancato" and done:
+            checkpoint.add_missed(con, ch, done[-1], [str(t) for t in got.get("testi") or []])
 
 
 @st.fragment
@@ -3250,11 +3259,18 @@ def read_view(cid: int):
     """Il lettore, in un riquadro che si aggiorna da solo: segnare una frase non ricarica la pagina."""
     ss, ch = st.session_state, db.chapter(con, cid)
     pdf = bool(reader.source(con, ch))
-    text_mode = pdf and st.segmented_control("Vista", ["PDF", "Testo"], default="PDF", key=f"rd_mode{cid}", label_visibility="collapsed",
-                                             help="«Testo» serve per le pagine scansionate, dove sul PDF non si può sottolineare") == "Testo"
     read_save()                 # prima di ridisegnare: i segni nuovi si vedono subito anche qui
+    with st.container(horizontal=True, vertical_alignment="center"):
+        text_mode = pdf and st.segmented_control("Vista", ["PDF", "Testo"], default="PDF", key=f"rd_mode{cid}", label_visibility="collapsed",
+                                                 help="«Testo» serve per le pagine scansionate, dove sul PDF non si può sottolineare") == "Testo"
+        on = check_controls(ch)
+    here = None
+    if on:
+        covered, here = check_card(ch)
+        if covered:             # niente testo, neanche nei riepiloghi qui sotto
+            return
     with st.container(key="lettore"):
-        reader.view(con, ch, ss.get("rd_ack") or "", bool(text_mode), "rd_lettore")
+        reader.view(con, ch, ss.get("rd_ack") or "", bool(text_mode), "rd_lettore", here)
     s = reader.summary(con, ch)
     n, k = len(s["non_chiesto"]), len(s["importante"])
     st.caption(f"Importanti: {k} · Non le chiedono: {n}" + (f", il {s['quota'] * 100:.0f}% dell'argomento. DeepSeek sa che le salti apposta." if n else ""))
@@ -3271,6 +3287,259 @@ def read_view(cid: int):
                     st.markdown(f"**{title}**")
                     for x in items:
                         st.text(x if len(x) < 400 else x[:400] + "…")
+
+
+# ------------------------------------------------------------------ checkpoint
+def check_controls(ch: dict) -> bool:
+    """Interruttore e impostazioni. Negli argomenti già studiati i checkpoint partono spenti: servono al primo studio, non ai ripassi."""
+    ss, o, new, key = st.session_state, checkpoint.options(), ch["due"] is None, f"ck_on{ch['id']}"
+
+    def switch():
+        ss.pop("ck_open", None)
+        if new:
+            checkpoint.save_options(attivi=ss[key])
+    on = st.toggle("Checkpoint", o["attivi"] and new, key=key, on_change=switch,
+                   help="A fine sezione il testo si copre, ripeti ciò che ricordi e controlli che cosa manca. Non conta come ripasso.")
+    if on:
+        with st.popover("Regola", icon=":material/tune:"):
+            st.select_slider("Pagine per sezione", checkpoint.SIZES, o["pagine"], format_func=lambda x: f"{x:g}".replace(".", ","), key="ck_size",
+                             on_change=lambda: checkpoint.save_options(pagine=ss["ck_size"]), help="Vale dalla sezione che stai leggendo; quelle già fatte restano.")
+            st.toggle("Controlla con DeepSeek", o["deepseek"] and has_key(), key="ck_ai", disabled=not has_key(),
+                      on_change=lambda: checkpoint.save_options(deepseek=ss["ck_ai"]),
+                      help="Se è spento confronti tu con il testo e segni le frasi che ti mancavano: non consuma niente.")
+            if checkpoint.rows(con, ch):
+                st.button("Ricomincia i checkpoint di questo argomento", icon=":material/restart_alt:", on_click=check_restart, args=(ch["id"],))
+    return on
+
+
+def check_restart(cid: int):
+    checkpoint.restart(con, cid)
+    for k in ("ck_open", "ck_fail", "ck_msg", "ck_go"):
+        st.session_state.pop(k, None)
+
+
+def check_card(ch: dict) -> tuple[bool, dict | None]:
+    """Il riquadro sopra il lettore, secondo il momento. Ritorna (testo coperto?, che cosa deve mostrare il lettore)."""
+    ss, cid = st.session_state, ch["id"]
+    s = checkpoint.sections(con, ch)
+    done, now = s["fatte"], s["ora"]
+    if ss.get("ck_open") not in (cid, None):
+        ss.pop("ck_open")
+    if not s["di"]:
+        return False, None
+    if done and not done[-1]["seen"]:
+        ss.pop("ck_open", None)
+        return False, check_review(ch, done[-1], len(done), s["di"], bool(now))
+    if now:
+        if ss.get("ck_open"):
+            check_recite(ch, now, s)
+            return True, None
+        if not done:
+            st.caption(f"Leggi fino al segno di fine sezione (sono {s['di']}), poi copri il testo e ripeti ciò che ricordi."
+                       if s["di"] > 1 else "Leggi l'argomento, poi copri il testo e ripeti ciò che ricordi.")
+        return False, {"n": s["n"], "di": s["di"], "fine": now[1], "fase": "leggi", "punti": []}
+    left = checkpoint.missed(con, ch, done)
+    if ss.get("ck_open") and left:
+        check_final(ch, left)
+        return True, None
+    ss.pop("ck_open", None)
+    return False, check_end(ch, done, left)
+
+
+def check_input(key: str) -> tuple[object, str]:
+    """(registrazione, testo scritto): si ripete a voce o per iscritto, come l'ultima volta."""
+    how = st.segmented_control("Come ripeti", ["A voce", "Per iscritto"], default=checkpoint.options().get("come", "A voce"), key=f"ck_how{key}", required=True,
+                               label_visibility="collapsed", on_change=lambda: checkpoint.save_options(come=st.session_state[f"ck_how{key}"]))
+    if how == "A voce":
+        return st.audio_input("Premi il microfono, ripeti, poi premi stop", key=f"ck_rec{key}"), ""
+    return None, st.text_area("Scrivi ciò che ricordi", height=180, key=f"ck_txt{key}", placeholder="Anche solo per punti, con parole tue").strip()
+
+
+def check_heard(audio, text: str) -> str | None:
+    """Il testo di ciò che è stato ripetuto. La registrazione serve solo a questo e non si conserva. None: non è riuscito, il motivo è già a schermo."""
+    if not audio:
+        return text
+    path = save_audio(audio, "checkpoint")
+    try:
+        with st.spinner("Trascrivo…"):
+            tr = transcribe(path)
+    except Exception as e:
+        st.error(f"Non riesco a trascrivere la registrazione: {e}")
+        return None
+    finally:
+        Path(path).unlink(missing_ok=True)
+    if not tr.words:
+        st.warning("Nessun parlato riconosciuto: controlla il microfono e riprova.")
+        return None
+    return tr.text
+
+
+def check_compare(key: str, ask, skip=None) -> tuple[bool, str, object] | None:
+    """Voce o testo, poi il confronto. Ritorna (con DeepSeek?, ciò che è stato detto, risposta di ask) quando è pronto.
+    skip: che cosa fare con «Salta questa sezione»."""
+    ss, ai = st.session_state, checkpoint.options()["deepseek"] and has_key()
+    audio, text = check_input(key)
+    fail = ss.get("ck_fail") if (ss.get("ck_fail") or {}).get("key") == key else None
+    with st.container(horizontal=True):
+        go = st.button("Controlla che cosa manca" if ai else "Confronta con il testo", type="primary", disabled=ai and not (audio or text), key=f"ck_do{key}")
+        st.button("Torna a leggere", key=f"ck_back{key}", on_click=lambda: ss.pop("ck_open", None))
+        if skip:
+            st.button("Salta questa sezione", key=f"ck_skip{key}", on_click=skip)
+    again = alone = False
+    if fail and not go:
+        st.error(fail["msg"])
+        with st.container(horizontal=True):
+            again = st.button("Riprova", key=f"ck_again{key}", type="primary", help="Non serve ripetere di nuovo")
+            alone = st.button("Confronta da solo", key=f"ck_alone{key}")
+    if not (go or again or alone):
+        return None
+    heard = check_heard(audio, text) if go else fail["heard"]
+    if heard is None:
+        return None
+    if alone or not ai:
+        ss.pop("ck_fail", None)
+        return False, heard, None
+    try:
+        with st.spinner("Confronto con la sbobina…"):
+            res = ask(heard)
+    except Exception as e:
+        ss["ck_fail"] = {"key": key, "heard": heard, "msg": deepseek.explain_error(e)}
+        st.rerun()
+    ss.pop("ck_fail", None)
+    return True, heard, res
+
+
+def check_recite(ch: dict, now: tuple[int, int], s: dict):
+    """Testo coperto: si ripete la sezione appena letta."""
+    ss, (a, b) = st.session_state, now
+    with st.container(border=True, key="vetro_checkpoint"):
+        st.caption(f"Sezione {s['n']} di {s['di']} · testo coperto")
+        st.markdown("### Che cosa ricordi?\nRipeti i punti principali con parole tue. Basta un minuto.")
+        got = check_compare(f"{ch['id']}_{a}", lambda heard: checkpoint.check(con, ch, a, b, heard), skip=lambda: check_skip(ch, a, b))
+    if got:
+        ai, heard, res = got
+        checkpoint.save(con, ch, a, b, "deepseek" if ai else "da solo", heard, res["punti"] if ai else [], res["commento"] if ai else "")
+        ss.pop("ck_open", None)
+        ss.pop("ck_go", None)
+        st.rerun()
+
+
+def check_skip(ch: dict, a: int, b: int):
+    checkpoint.save(con, ch, a, b, "saltata", seen=True)
+    st.session_state.pop("ck_open", None)
+
+
+def check_redo(row_id: int, cid: int):
+    con.execute("DELETE FROM checkpoints WHERE id=?", (row_id,))
+    con.commit()
+    st.session_state["ck_open"] = cid
+
+
+def check_drop(row: dict, i: int):
+    checkpoint.set_points(con, row["id"], [p for k, p in enumerate(row["points"]) if k != i])
+
+
+def check_look(pid: str):
+    ss = st.session_state
+    ss["ck_go"] = {"id": pid, "volta": (ss.get("ck_go") or {}).get("volta", 0) + 1, "scorri": True}
+
+
+def check_points(items: list[tuple[str, dict, dict, int]], first: bool) -> dict:
+    """Elenco dei punti mancati, ognuno con il rimando alla sbobina. items: (id, punto, riga, posizione).
+    first: all'inizio il lettore va da solo al primo punto."""
+    for pid, p, row, i in items:
+        with st.container(horizontal=True, vertical_alignment="center"):
+            with st.container(width="stretch"):
+                if p["tipo"] == "errore":
+                    st.markdown(":orange[:material/error:] " + (f"Hai detto: _{p['detto']}_ → " if p["detto"] else "") + f"**{p['punto']}**")
+                else:
+                    st.markdown(f":material/radio_button_unchecked: {p['punto']}")
+                if p.get("nota"):
+                    st.caption(p["nota"])
+            if p["start"] is not None:
+                st.button("Vedi", key=f"ck_see{pid}", icon=":material/find_in_page:", help="Mostra il punto nella sbobina", on_click=check_look, args=(pid,))
+            st.button("", key=f"ck_del{pid}", icon=":material/close:", help="Togli: lo sapevo, o non mi serve", on_click=check_drop, args=(row, i))
+    shown = [{"id": pid, "start": p["start"], "end": p["end"]} for pid, p, _, _ in items if p["start"] is not None]
+    look = st.session_state.get("ck_go")
+    if not (look and any(x["id"] == look["id"] for x in shown)):
+        look = {"id": shown[0]["id"], "volta": shown[0]["id"]} if shown and first else None
+    return {"punti": shown, "vai": look}
+
+
+def check_review(ch: dict, row: dict, n: int, total: int, more: bool) -> dict:
+    """Testo di nuovo visibile: che cosa mancava nella sezione."""
+    items = [(f"{row['id']}_{i}", p, row, i) for i, p in checkpoint.visible(con, ch, row)]
+    ai = row["mode"] == "deepseek"
+    with st.container(border=True, key="vetro_checkpoint"):
+        st.caption(f"Sezione {n} di {total}")
+        k = len(items)
+        if ai:
+            st.markdown("### " + ("C'è tutto l'essenziale" if not k else "Da rivedere: 1 punto" if k == 1 else f"Da rivedere: {k} punti"))
+            if row["comment"]:
+                st.markdown(row["comment"])
+        else:
+            st.markdown("### Confronta con il testo\nRileggi la sezione. Con «Mi mancava», nella barra del lettore, trascina sulle frasi che avevi dimenticato: "
+                        "tornano a fine argomento.")
+        look = check_points(items, first=True)
+        if row["heard"]:
+            with st.expander("Che cosa hai detto", expanded=not ai):
+                st.text(row["heard"])
+        with st.container(horizontal=True):
+            st.button("Sezione successiva" if more else "Continua", type="primary", key=f"ck_next{row['id']}", on_click=checkpoint.set_seen, args=(con, row["id"]))
+            st.button("Ripeti di nuovo questa sezione", key=f"ck_redo{row['id']}", on_click=check_redo, args=(row["id"], ch["id"]))
+    return {"n": n, "di": total, "fine": row["stop"], "fase": "rivedi", **look}
+
+
+def check_final(ch: dict, left: list[dict]):
+    """Fine argomento, testo coperto: tornano solo i punti mancati."""
+    ss, cid = st.session_state, ch["id"]
+    key = f"{cid}_f{left[0]['riga']}_{len(left)}_{ss.get('ck_round', 0)}"
+    with st.container(border=True, key="vetro_checkpoint"):
+        st.caption("Punti mancati · testo coperto")
+        if ss.get("ck_self") == key:                    # confronto da solo: la risposta accanto a ogni domanda
+            st.markdown("### Quali sapevi?")
+            knew = [st.checkbox(f"**{checkpoint.cue(ch, p)}**  \n{checkpoint.passage(ch, p) or p['punto']}", key=f"ck_ok{key}_{i}") for i, p in enumerate(left)]
+            if st.button("Salva", type="primary", key=f"ck_save{key}"):
+                check_close(ch, left, [{"sa": k} for k in knew])
+            return
+        st.markdown("### " + ("Rispondi a questa domanda" if len(left) == 1 else f"Rispondi a queste {len(left)} domande") +
+                    ("" if len(left) == 1 else "\nTutte insieme, nell'ordine che preferisci."))
+        st.markdown("\n".join(f"{i}. {checkpoint.cue(ch, p)}" for i, p in enumerate(left, 1)))
+        got = check_compare(key, lambda heard: checkpoint.recheck(ch, left, heard))
+    if got and got[0]:
+        check_close(ch, left, got[2])
+    elif got:
+        ss["ck_self"] = key
+        st.rerun()
+
+
+def check_close(ch: dict, left: list[dict], results: list[dict]):
+    ss = st.session_state
+    checkpoint.answer(con, ch, left, results)
+    ss["ck_msg"] = ch["id"], sum(bool(r["sa"]) for r in results), len(left)
+    ss["ck_round"] = ss.get("ck_round", 0) + 1
+    for k in ("ck_open", "ck_self", "ck_go"):
+        ss.pop(k, None)
+    st.rerun()
+
+
+def check_end(ch: dict, done: list[dict], left: list[dict]) -> dict:
+    """Sezioni finite: i punti ancora da recuperare, poi la ripetizione orale completa."""
+    ss, cid, by = st.session_state, ch["id"], {r["id"]: r for r in done}
+    with st.container(border=True, key="vetro_checkpoint"):
+        st.markdown("### " + ("Sezioni finite" if not left else "Resta 1 punto da recuperare" if len(left) == 1 else f"Restano {len(left)} punti da recuperare"))
+        if (ss.get("ck_msg") or [None])[0] == cid:
+            _, ok, n = ss["ck_msg"]
+            st.markdown(f"Recuperati adesso: {ok} su {n}.")
+        if not left:
+            st.markdown("Ora ripeti l'argomento intero a voce, come all'orale: è quella la ripetizione che dà il voto e programma i ripassi.")
+        look = check_points([(f"{p['riga']}_{p['pos']}", p, by[p["riga"]], p["pos"]) for p in left], first=False)
+        with st.container(horizontal=True):
+            if left:
+                st.button("Copri il testo e ripassali", type="primary", key=f"ck_fin{cid}", on_click=lambda: ss.update(ck_open=cid))
+            if st.button("Ripeti l'argomento intero", icon=":material/mic:", type="secondary" if left else "primary", key=f"ck_rep{cid}"):
+                goto("Ripeti", chapter_id=cid)
+    return {"n": 0, "di": 0, "fine": len(ch["text"]), "fase": "finito", **look}
 
 
 # ======================================================================== navigazione

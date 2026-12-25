@@ -341,9 +341,15 @@ def nothing_left(con, ch: dict) -> bool:
 
 
 # ------------------------------------------------------------------ finestra di lettura
-def view(con, ch: dict, ack: str, text_mode: bool, key: str):
-    """Il lettore. Ritorna {"cid", "seq", "marks"} quando i segni cambiano. ack: l'ultimo seq già salvato."""
+def view(con, ch: dict, ack: str, text_mode: bool, key: str, check: dict | None = None):
+    """Il lettore. Ritorna {"cid", "seq", "marks"} quando i segni cambiano. ack: l'ultimo seq già salvato.
+    check: la sezione del checkpoint, {"n", "di", "fine", "fase": «leggi», «rivedi» o «finito», "punti": [{"id", "start", "end"}], "vai": {"id", "volta"}};
+    dopo «fine» il testo è coperto, e la risposta può avere anche "fai" («ripeti», «avanti», o «mancato» con "testi")."""
+    if check:
+        text, end = ch["text"], check["fine"]
+        check = dict(check, ultima=not text[end:].strip(), prima=norm(text[max(0, end - 400):end])[0][-60:], dopo=norm(text[end:end + 400])[0][:60],
+                     punti=[dict(p, text=text[p["start"]:p["end"]]) for p in check["punti"]])
     src = None if text_mode else source(con, ch)
     found, _ = resolve(con, ch)
     return _view(cid=ch["id"], titolo=ch["title"], file=f"../{__name__}.sbobine/{src['sha']}.pdf" if src else None, pagine=pages_of(ch) if src else [],
-                 testo=None if src else ch["text"], lunghezza=len(ch["text"]), segni=marks(con, ch), nel_testo=found, ack=ack, key=key, default=None)
+                 testo=None if src else ch["text"], lunghezza=len(ch["text"]), segni=marks(con, ch), nel_testo=found, ack=ack, checkpoint=check, key=key, default=None)

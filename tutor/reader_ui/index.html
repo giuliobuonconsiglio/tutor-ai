@@ -13,10 +13,12 @@
     <button data-tool="importante" title="Trascina sulle frasi importanti (1)"><i class="campione importante"></i>Importante</button>
     <button data-tool="non_chiesto" title="Trascina sulle parti che all'esame non chiedono (2)"><i class="campione non_chiesto"></i>Non lo chiedono</button>
     <button data-tool="togli" title="Clicca un segno, o trascina sulla parte da pulire (3)"><svg viewBox="0 0 20 20"><path d="M8 4l8 8-4 4H8l-4-4z M8 16h9"/></svg>Togli</button>
+    <button data-tool="mancato" title="Trascina sulle frasi che avevi dimenticato (4)" hidden><i class="campione mancato"></i>Mi mancava</button>
   </div>
-  <button id="annulla" title="Annulla (Cmd o Ctrl + Z)" disabled><svg viewBox="0 0 20 20"><path d="M7 4L3 8l4 4 M3 8h9a4 4 0 0 1 0 8H8"/></svg>Annulla</button>
+  <button id="annulla" title="Annulla (Cmd o Ctrl + Z)" disabled><svg viewBox="0 0 20 20"><path d="M7 4L3 8l4 4 M3 8h9a4 4 0 0 1 0 8H8"/></svg><span>Annulla</span></button>
   <span class="spazio"></span>
   <span id="dove"></span>
+  <button id="passo" class="pieno" title="Copri il testo e ripeti la sezione che hai letto" hidden></button>
   <div class="gruppo">
     <button id="meno" aria-label="Rimpicciolisci">−</button>
     <button id="zoom" title="Adatta alla larghezza">100%</button>

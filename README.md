@@ -323,6 +323,13 @@ L'app conserva i PDF da quando crei l'esame (`data/sbobine/`). Per gli esami cre
 argomenti, piano e ripassi non cambiano. La vista *Testo* funziona anche senza PDF, con i Word e con le scansioni.
 Il codice è in `tutor/reader.py` e `tutor/reader_ui/`; le pagine le disegna pdf.js di Mozilla 6.5.438 (licenza Apache 2.0), incluso nell'app.
 
+### Checkpoint
+
+Con *Checkpoint* acceso leggi una sezione alla volta (circa 2 pagine, regolabile): a fine sezione il testo si copre, ripeti a voce o per iscritto ciò che ricordi e
+DeepSeek, che riceve solo quella sezione senza le parti che non chiedono, dice in breve che cosa manca, con il rimando al punto della sbobina. Senza DeepSeek confronti tu
+con il testo e segni con *Mi mancava* le frasi dimenticate. A fine argomento tornano solo i punti mancati, poi c'è la ripetizione orale completa. I checkpoint
+non danno voti e non contano come ripassi; negli argomenti già studiati partono spenti. Il loro costo è nella stima in *DeepSeek*. Il codice è in `tutor/checkpoint.py`.
+
 ## 👁️ Concentrazione (solo app per Mac)
 
 **👁️ Concentrazione** usa la webcam per capire se stai guardando lo schermo, anche mentre studi in un'altra app: segue la

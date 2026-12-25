@@ -3,14 +3,15 @@
 Conta le chiamate che l'app farà fino alla data d'esame:
 - divisione in argomenti (una volta, già fatta se l'esame esiste) e piano di studio;
 - una valutazione per ogni ripetizione: prima ripetizione + ripassi FSRS simulati con "Bene"
-  fino all'esame, più un 20% di margine per ripetizioni non riuscite e studio extra.
+  fino all'esame, più un 20% di margine per ripetizioni non riuscite e studio extra;
+- i checkpoint della pagina «Leggi», se sono accesi e usano DeepSeek: una chiamata per sezione negli argomenti ancora da studiare, più quella finale.
 Prezzi: listino ufficiale DeepSeek (usage.prices), fascia fuori punta e di punta.
 """
 from __future__ import annotations
 
 from datetime import date, timedelta
 
-from . import srs, usage
+from . import checkpoint, srs, usage
 
 TOKENS_PER_WORD = 1.6        # italiano, stima prudente
 SYSTEM_RUBRIC_TOKENS = 3500  # istruzioni + griglia: uguali a ogni chiamata → spesso in cache
@@ -18,6 +19,9 @@ METRICS_TOKENS = 500
 OUTPUT_TOKENS = 3000         # giudizio JSON + ragionamento del modello
 SPOKEN_RATIO = 0.8           # la ripetizione orale è di solito un po' più corta del testo
 MARGIN = 1.2
+CHECK_SYSTEM_TOKENS = 700    # istruzioni di un checkpoint
+CHECK_OUTPUT = 700           # punti mancati + un po' di ragionamento
+CHECK_POINTS = 60            # un punto mancato nel ripasso di fine argomento: domanda, passaggio e risposta
 
 
 def reps_until_exam(start: date, exam: date, opts: dict) -> int:
@@ -35,11 +39,28 @@ def reps_until_exam(start: date, exam: date, opts: dict) -> int:
     return n
 
 
-def measured_output(min_samples: int = 3) -> float | None:
-    ev = [r for r in usage.rows() if r["purpose"] == "valutazione"]
+def measured_output(min_samples: int = 3, purpose: str = "valutazione") -> float | None:
+    ev = [r for r in usage.rows() if r["purpose"] == purpose]
     if len(ev) < min_samples:
         return None
     return sum(r["completion_tokens"] for r in ev) / len(ev)
+
+
+def checkpoint_tokens(chapters: list[dict]) -> dict:
+    """Checkpoint degli argomenti mai studiati, tutto il testo una volta sola: i ripassi non ne hanno."""
+    o = checkpoint.options()
+    calls = hit = miss = out = 0.0
+    per_call = measured_output(purpose="checkpoint") or CHECK_OUTPUT
+    for c in chapters if o["attivi"] and o["deepseek"] else []:
+        if c.get("suspended") or c.get("due"):
+            continue
+        words = len(c["text"].split())
+        n = max(1, round(words / checkpoint.section_words(c, o["pagine"])))
+        calls += n + 1
+        hit += (n + 1) * CHECK_SYSTEM_TOKENS
+        miss += words * TOKENS_PER_WORD * (1 + SPOKEN_RATIO) + n * 3 * CHECK_POINTS
+        out += (n + 1) * per_call
+    return {"cache_hit": hit, "cache_miss": miss, "output": out, "chiamate": round(calls)}
 
 
 def exam_tokens(chapters: list[dict], exam_date: date | None, opts: dict, today: date | None = None,
@@ -69,8 +90,9 @@ def exam_tokens(chapters: list[dict], exam_date: date | None, opts: dict, today:
         total_text = sum(len(c["text"].split()) for c in chapters) * TOKENS_PER_WORD
         miss += total_text + 300 * len(chapters) + 2000        # divisione + piano
         out += 120 * len(chapters) + 60 * len(chapters) + 2000
-    return {"cache_hit": hit, "cache_miss": miss, "output": out, "valutazioni": round(n_evals),
-            "output_misurato": out_per_eval != OUTPUT_TOKENS}
+    ck = checkpoint_tokens(chapters)
+    return {"cache_hit": hit + ck["cache_hit"], "cache_miss": miss + ck["cache_miss"], "output": out + ck["output"],
+            "valutazioni": round(n_evals), "checkpoint": ck, "output_misurato": out_per_eval != OUTPUT_TOKENS}
 
 
 def exam_cost(tokens: dict, model: str, prices: dict | None = None) -> tuple[float, float] | None:

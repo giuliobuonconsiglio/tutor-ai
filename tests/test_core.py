@@ -1930,3 +1930,87 @@ def test_pomodoro_never_leaves_the_mac_awake(monkeypatch):
     monkeypatch.setattr(p.sys, "platform", "darwin")
     p._keep_awake()
     assert ran == [("caffeinate", "-i", "-w", str(os.getpid()))]
+
+
+# ------------------------------------------------------------------ checkpoint
+def _check_exam(tmp_path, monkeypatch, pages=1.0):
+    from tutor import checkpoint, deepseek
+    monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "settings.json")
+    con, e, ca, *_ = _pdf_exam(tmp_path, monkeypatch)
+    part = lambda name, n: f"{name}\n" + "\n".join(f"Il {name.lower()} numero {k} si riconosce dal segno {k * 13} e si tratta con il farmaco {k * 7}." for k in range(n))
+    db.update_chapter(con, ca, text="\n".join([part("Quadro", 12), part("Esame", 11), part("Rimedio", 12)]), pages=3)
+    checkpoint.save_options(pagine=pages)
+    return con, e, db.chapter(con, ca), checkpoint
+
+
+def test_checkpoint_sections_follow_titles_and_skip_what_is_not_asked(tmp_path, monkeypatch):
+    from tutor import reader
+    con, e, ch, ck = _check_exam(tmp_path, monkeypatch)
+    text = ch["text"]
+    s = ck.sections(con, ch)
+    assert s["di"] == 3 and s["n"] == 1 and text[s["ora"][1]:].startswith("Esame\n")
+    a, b = s["ora"]
+    ck.save(con, ch, a, b, "da solo", seen=True)
+    mid = text[b:text.index("Rimedio\n")]
+    reader.save_marks(con, ch, [_mark(1, "non_chiesto", None, mid, b)])
+    s = ck.sections(con, ch)
+    assert s["di"] == 2 and text[s["ora"][0]:].startswith("Rimedio\n")            # la sezione che non chiedono si salta da sola
+    ck.save_options(pagine=0.5)
+    assert ck.sections(con, ch)["di"] == 3 and len(ck.sections(con, ch)["fatte"]) == 1    # la nuova lunghezza vale da qui in poi
+    db.update_chapter(con, ch["id"], text="Titolo nuovo\n" + text)
+    assert ck.sections(con, db.chapter(con, ch["id"]))["fatte"] == []
+    flat = "parola " * 1000
+    end = ck.cut(flat, 0, 200)
+    assert 190 <= len(flat[:end].split()) <= 210 and ck.cut("breve", 0, 200) == 5
+
+
+def test_checkpoint_sends_one_section_and_brings_back_only_missed_points(tmp_path, monkeypatch):
+    from tutor import deepseek, reader
+    con, e, ch, ck = _check_exam(tmp_path, monkeypatch)
+    text, (a, b) = ch["text"], ck.sections(con, ch)["ora"]
+    line = lambda k: f"Il quadro numero {k} si riconosce dal segno {k * 13}"
+    reader.save_marks(con, ch, [_mark(1, "non_chiesto", None, line(4), text.index(line(4))), _mark(2, "importante", None, line(6), text.index(line(6)))])
+    seen = {}
+
+    def fake(system, user, check, **kw):
+        seen.update(system=system, user=user, kw=kw)
+        return check({"mancano": [{"punto": "segno 26", "citazione": line(2).upper(), "domanda": "Come si riconosce il secondo?"}, {"punto": "altro", "citazione": "non c'è"}],
+                      "errori": [{"detto": "farmaco 9", "corretto": "farmaco 7", "citazione": "si tratta con il farmaco 7", "domanda": "Quale farmaco?"}], "commento": "Bene."})
+    monkeypatch.setattr(deepseek, "json_call", fake)
+    res = ck.check(con, ch, a, b, "ho detto questo")
+    assert line(4) not in seen["user"] and "Esame" not in seen["user"] and "[[IMPORTANTE]]" in seen["user"] and "[…]" in seen["system"]
+    assert seen["kw"]["purpose"] == "checkpoint"
+    assert [p["tipo"] for p in res["punti"]] == ["errore", "manca", "manca"]
+    assert ck.passage(ch, res["punti"][1]) == line(2) and res["punti"][2]["start"] is None
+    ck.save(con, ch, a, b, "deepseek", "ho detto questo", res["punti"], res["commento"])
+    row = ck.rows(con, ch)[0]
+    assert not row["seen"]
+    ck.add_missed(con, ch, row, [line(8), line(8), "Esame"])                      # doppione e passaggio di un'altra sezione: non entrano
+    row = ck.rows(con, ch)[0]
+    assert len(row["points"]) == 4 and ck.cue(ch, row["points"][3]).startswith("Come continua: «Il quadro")
+    reader.save_marks(con, ch, [_mark(3, "non_chiesto", None, line(8), text.index(line(8)))])
+    left = ck.missed(con, ch, [row])
+    assert len(left) == 3                                                         # segnato dopo come non chiesto: non torna
+    monkeypatch.setattr(deepseek, "json_call", lambda s, u, check, **kw: check({"punti": [{"n": 2, "sa": True}, {"n": 1, "sa": False, "nota": "quale?"}, {"n": 3, "sa": "no"}]}))
+    ck.answer(con, ch, left, ck.recheck(ch, left, "…"))
+    left = ck.missed(con, ch, ck.rows(con, ch))
+    assert [p["punto"] for p in left] == ["farmaco 7", "altro"] and left[0]["nota"] == "quale?"
+    assert db.chapter(con, ch["id"])["due"] is None and not con.execute("SELECT 1 FROM revlog").fetchone()
+    db.reset_chapter(con, ch["id"])
+    assert ck.rows(con, ch) == []
+
+
+def test_checkpoint_cost_only_for_new_chapters(tmp_path, monkeypatch):
+    from tutor import estimate
+    con, e, ch, ck = _check_exam(tmp_path, monkeypatch, 2.0)
+    new = {"text": "parola " * 4800, "pages": 10, "due": None, "planned_date": "2026-01-01"}
+    monkeypatch.setattr(estimate, "measured_output", lambda *a, **k: None)
+    tok = lambda chs: estimate.exam_tokens(chs, date(2026, 2, 10), dict(db.DEFAULT_OPTIONS), today=date(2026, 1, 1))
+    t = tok([new, dict(new, due="2026-01-05")])
+    assert t["checkpoint"]["chiamate"] == 6
+    ck.save_options(deepseek=False)
+    off = tok([new])
+    assert off["checkpoint"]["chiamate"] == 0
+    ck.save_options(deepseek=True)
+    more = estimate.exam_cost(tok([new]), "deepseek-flash")[1] / estimate.exam_cost(off, "deepseek-flash")[1]
+    assert 1.05 < more < 1.35

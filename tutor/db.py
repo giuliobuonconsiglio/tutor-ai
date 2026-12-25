@@ -150,6 +150,19 @@ CREATE TABLE IF NOT EXISTS marks (        -- parti importanti e parti non chiest
     text TEXT NOT NULL,
     at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS checkpoints (  -- sezioni ripetute mentre si studia, vedi checkpoint.py
+    id INTEGER PRIMARY KEY,
+    chapter_id INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    start INTEGER NOT NULL,
+    stop INTEGER NOT NULL,
+    sig TEXT NOT NULL,              -- impronta del testo della sezione
+    mode TEXT NOT NULL,             -- deepseek / da solo / saltata
+    heard TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    points_json TEXT NOT NULL DEFAULT '[]',
+    seen INTEGER NOT NULL DEFAULT 0,    -- 1 = riletta, si può andare avanti
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS revlog_archive (   -- review degli esami eliminati, per memoria.py
     id INTEGER PRIMARY KEY,
     chapter_id INTEGER NOT NULL,
@@ -281,6 +294,7 @@ def clear_plan(con, eid: int, reset_progress: bool = False):
         con.execute("UPDATE chapters SET card_json=NULL, due=NULL, reps=0, lapses=0, last_review=NULL, "
                     "last_score=NULL, buried_until=NULL, suspended=0 WHERE exam_id=?", (eid,))
         con.execute("DELETE FROM sessions WHERE chapter_id IN (SELECT id FROM chapters WHERE exam_id=?)", (eid,))
+        con.execute("DELETE FROM checkpoints WHERE chapter_id IN (SELECT id FROM chapters WHERE exam_id=?)", (eid,))
         con.execute("DELETE FROM revlog WHERE chapter_id IN (SELECT id FROM chapters WHERE exam_id=?)", (eid,))
         con.execute("DELETE FROM orals WHERE exam_id=?", (eid,))
         con.execute("DELETE FROM mistakes WHERE exam_id=?", (eid,))
@@ -328,6 +342,7 @@ def delete_chapter(con, cid: int):
 
 def reset_chapter(con, cid: int):
     """Come "Dimentica" in Anki: torna nuovo."""
+    con.execute("DELETE FROM checkpoints WHERE chapter_id=?", (cid,))
     update_chapter(con, cid, card_json=None, due=None, reps=0, lapses=0, last_review=None, last_score=None)
 
 

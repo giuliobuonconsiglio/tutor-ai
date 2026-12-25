@@ -114,8 +114,8 @@
 .st-key-sbobina [data-testid="stMarkdownContainer"] { max-width: 44rem; margin: 0 auto; line-height: 1.7; }
 
 /* lettore: più largo delle altre pagine */
-[data-testid="stMainBlockContainer"]:has(.st-key-lettore) { max-width: 1280px; }
-[data-testid="stMainBlockContainer"]:has(.st-key-lettore) .st-key-testata::before { height: 48px; }
+[data-testid="stMainBlockContainer"]:has(.st-key-lettore, .st-key-vetro_checkpoint) { max-width: 1280px; }
+[data-testid="stMainBlockContainer"]:has(.st-key-lettore, .st-key-vetro_checkpoint) .st-key-testata::before { height: 48px; }
 .st-key-lettore iframe { border-radius: 16px; border: 1px solid var(--bordo); box-shadow: var(--rilievo); }
 
 /* i quattro tasti di Anki, dal rosso al blu */

@@ -22,9 +22,9 @@ addEventListener("message", (e) => {
     render(e.data.args);
 });
 
-function send() {
+function send(more = {}) {
     sent = `${me}-${++seq}`;
-    post("streamlit:setComponentValue", { value: { cid: args.cid, seq: sent, marks }, dataType: "json" });
+    post("streamlit:setComponentValue", { value: { cid: args.cid, seq: sent, marks, ...more }, dataType: "json" });
 }
 
 function render(a) {
@@ -40,6 +40,7 @@ function render(a) {
         open();
     } else paintAll();
     buttons();
+    step();
 }
 
 // ---------------------------------------------------------------- fogli
@@ -65,7 +66,9 @@ class Sheet {
         this.over.className = "segni";
         this.try = document.createElement("div");
         this.try.className = "prova";
-        this.el.append(this.over, this.try);
+        this.miss = document.createElement("div");          // punti mancati al checkpoint
+        this.miss.className = "segni";
+        this.el.append(this.over, this.miss, this.try);
         this.el.sheet = this;
     }
     rects(a, b) {
@@ -93,7 +96,14 @@ class Sheet {
             return d;
         })));
     }
-    paint() { if (this.items.length) this.draw(this.over, here(this)); }
+    paint() {
+        if (this.items.length) {
+            this.draw(this.over, here(this));
+            this.draw(this.miss, lost(this));
+        }
+        cover(this);
+        if (goal?.s === this) reach();
+    }
     at(x, y) {                                              // carattere più vicino al punto
         let best = null, dist = Infinity;
         for (const it of this.items) {
@@ -167,7 +177,7 @@ async function open() {
             list.push(s);
         }
         sheets = list;
-        main.replaceChildren(...sheets.map((s) => s.el));
+        main.replaceChildren(...sheets.map((s) => s.el), foot);
         layout();
         restore();
         for (const s of sheets) {                           // il testo di tutte le pagine serve per ritrovare i segni fatti nella vista «Testo»
@@ -175,6 +185,7 @@ async function open() {
             if (turn !== loading) return;
         }
         paintAll();
+        step();
         if (sheets.length && !sheets.some((s) => s.raw.trim())) say("Queste pagine sono scansioni: per segnarle passa alla vista «Testo».", 7000);
     } catch (e) {
         if (turn !== loading) return;
@@ -220,9 +231,10 @@ function openText() {
         pos += text.length + 1;
     }
     sheets = [s];
-    main.replaceChildren(s.el);
+    main.replaceChildren(s.el, foot);
     layout();
     restore();
+    step();
 }
 
 // ---------------------------------------------------------------- disegno: solo le pagine vicine a quella che si guarda
@@ -286,6 +298,7 @@ function hide(s) {
     s.canvas = s.layer = null;
     s.items = [];
     s.over.replaceChildren();
+    s.miss.replaceChildren();
 }
 
 // ---------------------------------------------------------------- segni
@@ -311,27 +324,31 @@ function codeUnit(i) {
 }
 
 let whole = null;
-function ghosts(s) {
-    const texts = marks.filter((m) => m.page === null);
-    if (!texts.length || sheets.some((x) => !x.parts)) return [];
+function gather() {                                         // testo di tutte le pagine di seguito, quando c'è
+    if (sheets.some((x) => !x.parts)) return false;
     if (whole?.sheets !== sheets) {
         whole = { sheets, t: "", from: [] };
         for (const x of sheets) { x.n = norm(x.raw); whole.from.push(whole.t.length); whole.t += x.n.t; }
     }
-    const k = sheets.indexOf(s), from = whole.from[k], out = [];
-    for (const m of texts) {
-        const q = norm(m.text).t;
-        if (!q) continue;
-        let i = whole.t.indexOf(q), best = -1;
-        const want = m.start / Math.max(1, args.lunghezza) * whole.t.length;
-        while (i >= 0) { if (best < 0 || Math.abs(i - want) < Math.abs(best - want)) best = i; i = whole.t.indexOf(q, i + 1); }
-        const hits = best >= 0 ? [[best, best + q.length]] : pieces(q);
-        for (const [x, y] of hits) {
-            const a = Math.max(x - from, 0), b = Math.min(y - from, s.n.t.length);
-            if (a < b) out.push({ id: m.id, kind: m.kind, start: s.n.where[a], stop: s.n.where[b - 1] + 1, far: true, at: m.at });
-        }
-    }
-    return out;
+    return true;
+}
+function nearest(q, start) {                                // dove sta q nelle pagine: start è la posizione nel testo del capitolo
+    let i = whole.t.indexOf(q), best = -1;
+    const want = start / Math.max(1, args.lunghezza) * whole.t.length;
+    while (i >= 0) { if (best < 0 || Math.abs(i - want) < Math.abs(best - want)) best = i; i = whole.t.indexOf(q, i + 1); }
+    return best;
+}
+function onSheet(s, text, start) {                          // tratti del foglio che corrispondono a un passaggio del capitolo
+    const q = norm(text).t, from = whole.from[sheets.indexOf(s)], best = q ? nearest(q, start) : -1;
+    return (best >= 0 ? [[best, best + q.length]] : pieces(q)).flatMap(([x, y]) => {
+        const a = Math.max(x - from, 0), b = Math.min(y - from, s.n.t.length);
+        return a < b ? [{ start: s.n.where[a], stop: s.n.where[b - 1] + 1 }] : [];
+    });
+}
+function ghosts(s) {
+    const texts = marks.filter((m) => m.page === null);
+    if (!texts.length || !gather()) return [];
+    return texts.flatMap((m) => onSheet(s, m.text, m.start).map((x) => ({ id: m.id, kind: m.kind, ...x, far: true, at: m.at })));
 }
 function pieces(q) {
     const out = [];
@@ -344,11 +361,114 @@ function pieces(q) {
     return out;
 }
 
+// ---------------------------------------------------------------- checkpoint: la sezione da leggere, il resto coperto
+const foot = document.createElement("div");                 // dopo l'ultimo foglio, quando la sezione arriva in fondo
+let goal = null, gone = "";
+const ck = () => args?.checkpoint;
+
+function lost(s) {                                          // punti mancati da evidenziare su questo foglio
+    const c = ck();
+    if (!c?.punti.length || (s.pdf && !gather())) return [];
+    return c.punti.flatMap((p) => (s.pdf ? onSheet(s, p.text, p.start) : [{ start: codeUnit(p.start), stop: codeUnit(p.end) }])
+        .map((x) => ({ ...x, kind: c.vai?.id === p.id ? "mancato qui" : "mancato", id: p.id })));
+}
+
+const closed = (t, i) => { while (i < t.length && /[.,;:!?)\]»”"']/.test(t[i])) i++; return i; };       // la punteggiatura resta con la frase
+function edge() {                                           // dove finisce la sezione: {k: foglio, pos: carattere}
+    const c = ck();
+    if (!c || c.ultima || !sheets.length) return null;
+    if (!sheets[0].pdf) return { k: 0, pos: codeUnit(c.fine) };
+    if (!gather()) return null;
+    if (c.at?.whole !== whole) {
+        let i = -1;
+        for (const n of [60, 40, 24]) {
+            if (i < 0 && c.prima.length >= n) { i = nearest(c.prima.slice(-n), c.fine); if (i >= 0) i += n; }
+            if (i < 0 && c.dopo.length >= n) i = nearest(c.dopo.slice(0, n), c.fine);
+        }
+        const from = whole.from.findLastIndex((x) => x < i), s = sheets[from];
+        c.at = i > 0 ? { whole, k: from, pos: closed(s.raw, s.n.where[i - whole.from[from] - 1] + 1) }
+            : { whole, k: Math.min(sheets.length - 1, Math.floor(c.fine / args.lunghezza * sheets.length)), pos: null };       // scansione: si va a pagine intere
+    }
+    return c.at;
+}
+
+function sill() {                                           // la soglia, con il pulsante per ripetere
+    const c = ck(), d = document.createElement("div"), b = document.createElement("button");
+    d.className = "soglia";
+    b.className = "pieno";
+    b.textContent = c.fase === "rivedi" ? next() : "Copri il testo e ripeti";
+    b.onclick = go;
+    d.append(c.di ? `Fine della sezione ${c.n} di ${c.di}` : "", b);
+    return d;
+}
+const next = () => (ck().ultima ? "Continua" : "Sezione successiva");
+const go = () => { const c = ck(); if (c && c.fase !== "finito") send({ fai: c.fase === "rivedi" ? "avanti" : "ripeti" }); };
+
+function cover(s) {
+    for (const d of s.el.querySelectorAll(":scope > .coperta, :scope > .soglia")) d.remove();
+    const e = edge(), k = sheets.indexOf(s);
+    if (!e || k < e.k) return;
+    const put = (top, left, width, height, kind = "") => {
+        const d = document.createElement("div");
+        d.className = `coperta ${kind}`;
+        d.style.cssText = `top:${top}px;left:${left};width:${width};height:${height}`;
+        s.el.append(d);
+    };
+    const place = (top) => { const d = sill(); d.style.top = `${top}px`; s.el.append(d); };
+    if (k > e.k) {
+        put(0, 0, "100%", "100%");
+        if (k === e.k + 1 && sheets[e.k].low) place(0);
+        return;
+    }
+    if (e.pos === null) { s.low = true; return; }
+    if (!s.items.length) return;
+    const line = s.rects(Math.max(0, e.pos - 1), e.pos)[0], rest = s.rects(e.pos, s.raw.length), h = s.el.clientHeight;
+    const mid = line ? (line.t + line.b) / 2 : 0, under = rest.filter((q) => q.t >= mid - 1), wide = (l) => l.reduce((n, q) => n + q.r - q.l, 0);
+    const was = s.low, read = s.rects(0, e.pos).some((q) => line && q.t > line.b && q.t < h * 0.93);        // sezione anche più in basso: un'altra colonna
+    if (!read && wide(under) >= wide(rest) * 0.9) {     // il resto sta tutto sotto: una coperta sola
+        const top = under.length ? Math.max(Math.min(...under.map((q) => q.t)) - 2, line ? line.b : 0) : h;
+        s.low = h - top < 70;
+        if (top < h) put(top, 0, "100%", `${h - top}px`);
+        if (!s.low) place(top);
+    } else {                                                // due colonne, o testo in ordine sparso: riga per riga
+        for (const q of rest) put(q.t - 1, `${q.l - 2}px`, `${q.r - q.l + 4}px`, `${q.b - q.t + 2}px`, "riga-sola");
+        s.low = true;
+    }
+    if (s.low !== was && sheets[k + 1]) cover(sheets[k + 1]);
+}
+
+function step() {                                           // pulsante in alto, soglia in fondo, salto al punto da rileggere
+    const c = ck(), b = $("passo"), review = c?.fase === "rivedi";
+    b.hidden = c?.fase !== "leggi";
+    if (!b.hidden) b.textContent = `Ripeti · ${c.n} di ${c.di}`;
+    document.querySelector('[data-tool="mancato"]').hidden = !review;
+    if (!review && tool === "mancato") pick("leggi");
+    const e = edge(), last = c && c.fase !== "finito" && (c.ultima || (e && e.k === sheets.length - 1 && sheets[e.k].low));
+    foot.replaceChildren(...(last ? [sill()] : []));
+    const id = c?.vai && `${args.cid}:${c.vai.volta}`;
+    if (!id || id === gone || !sheets.length || (sheets[0].pdf && !gather())) return;
+    gone = id;
+    for (const s of sheets) {
+        const x = lost(s).find((x) => x.id === c.vai.id);
+        if (x) { goal = { s, pos: x.start }; reach(); break; }
+    }
+    if (c.vai.scorri) try { frameElement.scrollIntoView({ block: "start", behavior: "smooth" }); } catch { /* altra origine */ }
+}
+function reach() {                                          // se la pagina non è ancora disegnata ci si arriva in due tempi
+    const { s, pos } = goal, box = main.getBoundingClientRect();
+    if (s.items.length) {
+        goal = null;
+        const q = s.rects(pos, pos + 1)[0];
+        if (q) main.scrollTop += s.el.getBoundingClientRect().top + q.t - box.top - 140;
+    } else main.scrollTop += s.el.getBoundingClientRect().top - box.top - 20;
+}
+
 const paintAll = () => sheets.forEach((s) => s.paint());
 
 function apply(parts) {                                     // [[foglio, inizio, fine], …]
     parts = parts.map(([s, a, b]) => [s, ...s.words(a, b)]).filter(([, a, b]) => a < b);
     if (!parts.length) return;
+    if (tool === "mancato") return send({ fai: "mancato", testi: parts.map(([s, a, b]) => quote(s, a, b)) });
     let next = marks, at = Date.now();
     for (const [s, a, b] of parts) {
         const far = new Set(here(s).filter((m) => m.far && m.start < b && m.stop > a).map((m) => m.id));
@@ -411,7 +531,7 @@ function preview() {
     }
 }
 main.addEventListener("pointerdown", (e) => {
-    if (tool === "leggi" || e.button || e.target.closest("button")) return;
+    if (tool === "leggi" || e.button || e.target.closest("button, .coperta, .soglia")) return;
     const q = main.getBoundingClientRect();
     if (e.clientX > q.left + main.clientWidth || e.clientY > q.top + main.clientHeight) return;        // barra di scorrimento
     const p = near(e.clientX, e.clientY);
@@ -453,6 +573,7 @@ function stop(e, ok) {
     if (!ok) return;
     if (d.moved) return apply(parts);
     if (d.from.dist > 6) return;
+    if (tool === "mancato") return say("Trascina sulla frase che avevi dimenticato.");
     const hit = here(d.from.s).findLast((m) => m.start <= d.from.pos && d.from.pos <= m.stop);          // clic su un segno
     if (!hit) say(tool === "togli" ? "Qui non c'è nessun segno." : "Trascina sulla frase da segnare.");
     else if (tool === "togli") change(marks.filter((m) => m.id !== hit.id));
@@ -482,6 +603,7 @@ function zoom(f) {
 }
 $("strumenti").onclick = (e) => { const b = e.target.closest("button"); if (b) pick(b.dataset.tool); };
 $("annulla").onclick = undo;
+$("passo").onclick = go;
 $("piu").onclick = () => zoom(1.2);
 $("meno").onclick = () => zoom(1 / 1.2);
 $("zoom").onclick = () => zoom(0);
@@ -490,6 +612,7 @@ addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const t = { 1: "importante", 2: "non_chiesto", 3: "togli", Escape: "leggi" }[e.key];
     if (t) pick(t);
+    else if (e.key === "4" && ck()?.fase === "rivedi") pick("mancato");
 });
 
 // posizione di lettura: si riprende da dove si era, capitolo per capitolo

@@ -36,7 +36,7 @@ struct Judge {
 
 struct Meter {
     enum State: String { case focused = "c", away = "d", paused = "p" }
-    static let back = 0.6, forgive = 0.4
+    static let back = 0.6, forgive = 0.4, blink = 0.5       // occhi chiusi o viso perso: mai prima di `blink`, sennò conterebbero i battiti di ciglia
     var leave = 2.0                                         // secondi: un'occhiata più breve non è una distrazione
 
     var state = State.focused
@@ -54,7 +54,8 @@ struct Meter {
         if against {
             doubt += dt
             agree = 0
-            if doubt >= (state == .focused ? leave : Meter.back) { flip(at: t) }
+            let need = state != .focused ? Meter.back : reason == .chiusi || reason == .assente ? max(leave, Meter.blink) : leave
+            if doubt >= need - 0.02 { flip(at: t) }         // le misure non arrivano a intervalli esatti
         } else {
             agree += dt
             add(dt)
@@ -616,14 +617,14 @@ final class Focus: NSObject {
             let mic = recording()
             let why = mic ? nil : judge.reason(look)
             lastReason = why
-            let wait = max(0.5, options["attesa"] as? Double ?? 8)
+            let wait = max(0.1, options["attesa"] as? Double ?? 8)
             meter.leave = min(2, wait)                  // chi vuole l'avviso subito conta anche le occhiate più brevi
             eyes.pace = wait < 2 ? 0.09 : 0.19          // e servono misure più fitte: la mediana arriva con due o tre misure di ritardo
             meter.tick(dt, at: offset, why)
             if meter.state == .focused {
                 alarmed = false
                 if why == nil { alarm.back() }
-            } else if why != nil, !alarmed, meter.awayFor >= wait - 0.01 {
+            } else if why != nil, !alarmed, meter.awayFor >= wait - 0.02 {
                 alarmed = true
                 ring(limit: 90)
             }
@@ -851,6 +852,16 @@ func focusSelfTest(_ photos: [String]) {
     let blinks = quick.count
     for _ in 0..<6 { t += 0.1; quick.tick(0.1, at: t, .occhi) }
     check(blinks == 0 && quick.count == 1, "avviso dopo mezzo secondo, ma non per un battito di ciglia")
+    quick = Meter()
+    quick.leave = 0.1
+    t = 0
+    for i in 0..<200 { t += 0.1; quick.tick(0.1, at: t, i % 20 < 4 ? .chiusi : nil) }
+    let winks = quick.count
+    var fast = Judge(), late = 0
+    fast.gaze = g
+    for _ in 0..<10 { t += 0.1; quick.tick(0.1, at: t, fast.reason(face(0.2, 0))) }
+    while quick.state == .focused, late < 20 { late += 1; t += 0.1; quick.tick(0.1, at: t, fast.reason(face(2.5, 0))) }
+    check(winks == 0 && late <= 4, "avviso dopo un decimo: parte alla misura \(late) fuori dallo schermo, non per un battito di ciglia")
     if !photos.isEmpty {
         do {
             let model = try IrisModel()

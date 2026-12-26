@@ -39,6 +39,7 @@ function render(a) {
         sent = "";
         open();
     } else paintAll();
+    night();
     buttons();
     step();
 }
@@ -269,7 +270,7 @@ async function show(s) {
     const dpr = Math.min(devicePixelRatio || 1, 2, Math.sqrt(16e6 / (v.width * v.height)));
     mine.width = Math.floor(v.width * dpr);
     mine.height = Math.floor(v.height * dpr);
-    s.task = s.pdf.render({ canvas: mine, viewport: v, transform: [mine.width / v.width, 0, 0, mine.height / v.height, 0, 0] });
+    s.task = s.pdf.render({ canvas: mine, viewport: v, recordImages: true, transform: [mine.width / v.width, 0, 0, mine.height / v.height, 0, 0] });
     s.el.prepend(mine);
     try {
         const content = await textOf(s);
@@ -284,9 +285,43 @@ async function show(s) {
         s.items = tl.textDivs.map((el, i) => ({ el, node: el.firstChild, start: s.parts[i].start, len: s.parts[i].len }));
         s.paint();
         await s.task.promise;
+        if (s.canvas === mine) pictures(s);
     } catch (e) {
         if (e?.name !== "RenderingCancelledException") console.error(e);
     }
+}
+
+// Pagine scure: lettore.css inverte i colori della pagina; sopra le figure va un ritaglio con i colori veri.
+let dark = true;                                            // la scelta fatta con la luna: conta solo con il tema scuro
+try { dark = localStorage.getItem("lettore:pagine") !== "bianche"; } catch { /* memoria non disponibile */ }
+const isNight = () => dark && !!args?.file && document.documentElement.classList.contains("scuro");
+function night() {
+    document.documentElement.classList.toggle("notte", isNight());
+    $("luna").hidden = !args?.file || !document.documentElement.classList.contains("scuro");
+    $("luna").setAttribute("aria-pressed", dark);
+    if (isNight()) for (const s of sheets) if (s.canvas) s.task.promise.then(() => pictures(s), () => {});
+}
+function pictures(s) {
+    const c = s.canvas, at = s.pdf.imageCoordinates;
+    if (!isNight() || s.pics || !c || !at) return;
+    const boxes = [];
+    for (let i = 0; i + 5 < at.length; i += 6) {            // tre vertici per figura, da 0 a 1; il quarto si ricava
+        const [ax, ay, bx, by, cx, cy] = at.slice(i, i + 6), xs = [ax, bx, cx, bx + cx - ax], ys = [ay, by, cy, by + cy - ay], lim = (n) => Math.min(1, Math.max(0, n));
+        const l = lim(Math.min(...xs)), t = lim(Math.min(...ys)), w = lim(Math.max(...xs)) - l, h = lim(Math.max(...ys)) - t;
+        if (w * c.width >= 2 && h * c.height >= 2) boxes.push({ l, t, w, h });
+    }
+    s.pics = [];
+    if (boxes.reduce((n, b) => n + b.w * b.h, 0) > 0.75) return;         // una scansione: la figura è la pagina intera
+    for (const { l, t, w, h } of boxes) {
+        const d = document.createElement("canvas"), x = Math.round(l * c.width), y = Math.round(t * c.height);
+        d.className = "figura";
+        d.width = Math.max(1, Math.round(w * c.width));
+        d.height = Math.max(1, Math.round(h * c.height));
+        d.getContext("2d").drawImage(c, x, y, d.width, d.height, 0, 0, d.width, d.height);
+        d.style.cssText = `left:${x / c.width * 100}%;top:${y / c.height * 100}%;width:${d.width / c.width * 100}%;height:${d.height / c.height * 100}%`;
+        s.pics.push(d);
+    }
+    c.after(...s.pics);
 }
 
 function hide(s) {
@@ -295,7 +330,8 @@ function hide(s) {
     s.canvas.width = 0;                                     // libera subito la memoria (Safari)
     s.canvas.remove();
     s.layer?.remove();
-    s.canvas = s.layer = null;
+    for (const c of s.pics ?? []) { c.width = 0; c.remove(); }
+    s.canvas = s.layer = s.pics = null;
     s.items = [];
     s.over.replaceChildren();
     s.miss.replaceChildren();
@@ -608,6 +644,11 @@ $("passo").onclick = go;
 $("piu").onclick = () => zoom(1.2);
 $("meno").onclick = () => zoom(1 / 1.2);
 $("zoom").onclick = () => zoom(0);
+$("luna").onclick = () => {
+    dark = !dark;
+    try { localStorage.setItem("lettore:pagine", dark ? "scure" : "bianche"); } catch { /* idem */ }
+    night();
+};
 addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); return undo(); }
     if (e.metaKey || e.ctrlKey || e.altKey) return;

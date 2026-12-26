@@ -1,0 +1,208 @@
+--- a/README.md
++++ b/README.md
+@@ -421,11 +421,12 @@
+ 
+ ## 👁️ Concentrazione (solo app per Mac)
+ 
+-**👁️ Concentrazione** usa la webcam per capire se stai guardando lo schermo, anche mentre studi in un'altra app: segue la
++**👁️ Concentrazione** usa la webcam per capire se stai guardando lo schermo: segue la
+ **direzione degli occhi** (le iridi, compensando la testa: girarla mentre guardi lo schermo non conta), gli occhi chiusi e se non c'è nessuno. La prima
+ volta si calibra seguendo dei puntini; *Vedi dove guardo* mostra un puntino che segue lo sguardo. L'errore è di qualche centimetro. Quando ti distrai partono un **meme**, un **video** e uno o più
+ **suoni** (tuoi o del Mac): scegli tu quali, anche tutti insieme, finché non torni a guardare. Audio e video possono ripartire ogni volta da capo o riprendere da dove si erano interrotti. Puoi anche solo contare il tempo. Con *Studio su carta* guardare il foglio vale come
+-concentrazione. **Statistiche** riporta tempo concentrato e non concentrato, per giorno, per esame e per sessione, e che cosa ti ha distratto. Se scegli *Che cosa studi*
++concentrazione. Uscire dall'app conta come distrazione, tranne nelle
++app che scegli (all'inizio Anki) e nelle pause, anche quelle del pomodoro. **Statistiche** riporta tempo concentrato e non concentrato, per giorno, per esame e per sessione, e che cosa ti ha distratto. Se scegli *Che cosa studi*
+ (in *Ripeti* cambia da sé) vedi anche su quali argomenti ti distrai di più e in quante sessioni conviene dividerli.
+ 
+ Gira tutto sul Mac: le immagini della webcam non vengono salvate né inviate. Le iridi le trova `tools/mac/Iridi.mlpackage`, cioè il Face Landmarker di
+--- a/app.py
++++ b/app.py
+@@ -4436,7 +4436,8 @@
+             ready = s.get("calibrato")
+             a.markdown("### Pronto a studiare?\n" + ("Si comincia con un puntino da guardare per un paio di secondi." if ready else
+                        "La prima volta segui con gli occhi dei puntini per circa 35 secondi. Per una mira migliore fai prima la calibrazione precisa.")
+-                       + " Poi puoi anche passare a un'altra app, la misura continua.")
++                       + (" Se esci dall'app conta come distrazione, tranne nelle app che usi per studiare." if concentrazione.options()["fuori"] else
++                       " Poi puoi anche passare a un'altra app, la misura continua."))
+             b.button("Inizia", type="primary", icon=":material/play_arrow:", width="stretch", on_click=focus_both, args=(avvio.start, eid))
+             a, b, c = st.columns(3)
+             a.button("Vedi dove guardo", icon=":material/my_location:", width="stretch", on_click=focus_send, args=("mirino",),
+@@ -4525,6 +4526,11 @@
+                     st.rerun()
+ 
+ 
++@st.cache_data(ttl=600, show_spinner=False)
++def focus_apps() -> dict[str, dict]:
++    return concentrazione.apps()
++
++
+ def focus_options():
+     o, ss = concentrazione.options(), st.session_state
+     st.subheader("Quando ti distrai")
+@@ -4549,6 +4555,12 @@
+                           help="Se è spento il video si chiude appena torni a guardare lo schermo.")
+     st.subheader("Come studi")
+     with st.container(key="vetro_modo", border=True):
++        if st.toggle("Uscire dall'app è una distrazione", o["fuori"], key="fo_fuori", on_change=focus_changed, args=("fuori", "fo_fuori"),
++                     help="Vale quando davanti c'è un'altra app, anche se guardi lo schermo. Nelle pause, comprese quelle del pomodoro, non conta."):
++            all_apps, mine = focus_apps(), {a["nome"]: a for a in o["app_studio"]}
++            st.multiselect("Tranne in queste app, che uso per studiare", sorted({*all_apps, *mine}, key=str.lower), default=list(mine), key="fo_app", placeholder="Scegli le app",
++                           on_change=lambda: (concentrazione.save_options(app_studio=[all_apps.get(n) or mine[n] for n in st.session_state["fo_app"]]),
++                                              concentrazione.send("opzioni")))
+         st.toggle("Studio su carta o prendo appunti a mano", o["carta"], key="fo_carta", on_change=focus_changed, args=("carta", "fo_carta"),
+                   help="Guardare in basso, verso il foglio, vale come concentrazione. L'app però non può distinguere il foglio dal telefono.")
+         st.segmented_control("Sensibilità", ["bassa", "media", "alta"], default=o["sensibilita"], format_func=str.capitalize, key="fo_sens", required=True,
+--- a/tests/test_core.py
++++ b/tests/test_core.py
+@@ -1340,6 +1340,24 @@
+     assert release.current() == 901
+ 
+ 
++def test_focus_study_apps(tmp_path, monkeypatch):
++    import plistlib
++    from tutor import concentrazione as f, deepseek
++    monkeypatch.setattr(deepseek, "SETTINGS", tmp_path / "settings.json")
++    monkeypatch.setattr(f, "APP_FOLDERS", [str(tmp_path / "a"), str(tmp_path / "manca")])
++    for name, bid, it in (("Preview", "com.apple.Preview", "Anteprima"), ("Theta", f.OWN, None), ("Anki", "net.ankiweb.anki", None)):
++        (tmp_path / f"a/{name}.app/Contents/Resources").mkdir(parents=True)
++        (tmp_path / f"a/{name}.app/Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bid}))
++        if it:
++            (tmp_path / f"a/{name}.app/Contents/Resources/InfoPlist.loctable").write_bytes(plistlib.dumps({"it": {"CFBundleName": it}}))
++    (tmp_path / "a/Rotta.app").mkdir()
++    assert {n: a["id"] for n, a in f.apps().items()} == {"Anteprima": "com.apple.Preview", "Anki": "net.ankiweb.anki", "Rotta": ""}
++    o = f.for_app(f.options())
++    assert o["fuori"] is True and [a["nome"] for a in o["app_studio"]] == ["Anki"]
++    f.save_options(fuori=False, app_studio=[])
++    assert f.for_app(f.options())["fuori"] is False and f.for_app(f.options())["app_studio"] == []
++
++
+ def test_focus_commands_sessions_and_statistics(tmp_path, monkeypatch):
+     import time
+     from tutor import concentrazione as f, deepseek
+--- a/tools/mac/concentrazione.swift
++++ b/tools/mac/concentrazione.swift
+@@ -6,7 +6,7 @@
+ import AVFoundation
+ import AVKit
+ 
+-enum Reason: String { case assente, testa, giu, occhi, chiusi }
++enum Reason: String { case assente, testa, giu, occhi, chiusi, fuori }
+ 
+ // MARK: concentrato o no (solo calcoli: si prova con --prova-concentrazione)
+ 
+@@ -339,6 +339,15 @@
+ 
+ // MARK: la sessione
+ 
++/// L'app davanti è un'altra? Non contano quelle scelte per studiare (per id o per nome) né le finestre del Mac, come la richiesta della password.
++func isElsewhere(id: String?, name: String?, own: String?, study: [[String: Any]]) -> Bool {
++    guard let id = id ?? name, id != own else { return false }
++    if ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.UserNotificationCenter", "com.apple.coreservices.uiagent", "com.apple.ScreenSaver.Engine"].contains(id) { return false }
++    return !study.contains { a in
++        a["id"] as? String == id || (a["nome"] as? String).map { $0.lowercased() == name?.lowercased() } ?? false
++    }
++}
++
+ final class Focus: NSObject {
+     enum Phase: String { case idle = "fermo", pointer = "mirino", permission = "permesso", calibrate = "calibra", active = "attivo", paused = "pausa", gone = "lontano", failed = "errore" }
+ 
+@@ -615,7 +624,8 @@
+             dots.view.needsDisplay = true
+         case .active:
+             let mic = recording()
+-            let why = mic ? nil : judge.reason(look)
++            let eyesWhy = judge.reason(look)
++            let why: Reason? = mic ? nil : elsewhere() ? Reason.fuori : eyesWhy
+             lastReason = why
+             let wait = max(0.1, options["attesa"] as? Double ?? 8)
+             meter.leave = min(2, wait)                  // chi vuole l'avviso subito conta anche le occhiate più brevi
+@@ -639,6 +649,11 @@
+         }
+     }
+ 
++    private func elsewhere() -> Bool {
++        guard options["fuori"] as? Bool ?? false, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
++        return isElsewhere(id: app.bundleIdentifier, name: app.localizedName, own: Bundle.main.bundleIdentifier, study: options["app_studio"] as? [[String: Any]] ?? [])
++    }
++
+     private func ring(limit: Double) {
+         let resume = options["riprendi"] as? Bool ?? false
+         alarm.show(Alert(options, last: resume ? alarm.stops.video : nil), volume: Float(options["volume"] as? Double ?? 0.7),
+@@ -862,6 +877,11 @@
+     for _ in 0..<10 { t += 0.1; quick.tick(0.1, at: t, fast.reason(face(0.2, 0))) }
+     while quick.state == .focused, late < 20 { late += 1; t += 0.1; quick.tick(0.1, at: t, fast.reason(face(2.5, 0))) }
+     check(winks == 0 && late <= 4, "avviso dopo un decimo: parte alla misura \(late) fuori dallo schermo, non per un battito di ciglia")
++    let study: [[String: Any]] = [["id": "net.ankiweb.anki", "nome": "Anki"]]
++    func out(_ id: String?, _ name: String?) -> Bool { isElsewhere(id: id, name: name, own: "local.tutor-ai", study: study) }
++    check(out("com.apple.Safari", "Safari") && out(nil, "gioco") && !out("local.tutor-ai", "Theta") && !out("net.ankiweb.anki", "Anki")
++          && !out("org.python.python", "anki") && !out("com.apple.SecurityAgent", "SecurityAgent") && !out(nil, nil), "uscire dall'app conta, le app di studio no")
++    if let app = NSWorkspace.shared.frontmostApplication { print("DAVANTI \(app.localizedName ?? "?") \(app.bundleIdentifier ?? "?") conta: \(out(app.bundleIdentifier, app.localizedName))") }
+     if !photos.isEmpty {
+         do {
+             let model = try IrisModel()
+--- a/tutor/concentrazione.py
++++ b/tutor/concentrazione.py
+@@ -8,6 +8,7 @@
+ import json
+ import math
+ import os
++import plistlib
+ import random
+ import re
+ import sqlite3
+@@ -17,13 +18,15 @@
+ 
+ from . import config, db, deepseek, planner
+ 
++OWN = "local.tutor-ai"      # l'app stessa
+ ALERTS = {"meme": "Meme", "video": "Video", "suoneria": "Suoni"}        # se ne possono scegliere più di uno
+ TYPES = {"meme": ["jpg", "jpeg", "png", "gif", "heic", "webp"], "video": ["mp4", "mov", "m4v"],
+          "suoneria": ["mp3", "m4a", "m4r", "wav", "aiff", "aif", "caf"]}
+ REASONS = {"assente": "Non eri davanti al Mac", "testa": "Testa girata", "giu": "Sguardo in basso", "occhi": "Occhi fuori dallo schermo",
+-           "chiusi": "Occhi chiusi"}
++           "chiusi": "Occhi chiusi", "fuori": "In un'altra app"}
+ SYSTEM_SOUNDS = ["/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones", "/System/Library/Sounds"]
+-DEFAULTS = {"avvisi": ["meme"], "scelte": {}, "attesa": 8, "volume": 0.7, "intero": False, "riprendi": False, "sensibilita": "media", "carta": False}
++DEFAULTS = {"avvisi": ["meme"], "scelte": {}, "attesa": 8, "volume": 0.7, "intero": False, "riprendi": False, "sensibilita": "media", "carta": False,
++            "fuori": True, "app_studio": [{"id": "net.ankiweb.anki", "nome": "Anki"}]}     # uscire dall'app è una distrazione, tranne in queste
+ ALIVE = 5               # secondi: se lo stato è più vecchio l'app non sta misurando
+ 
+ 
+@@ -105,7 +108,36 @@
+         alerts.append({"tipo": kind, "file": chosen})
+     first = alerts[0] if alerts else {"tipo": "nessuno", "file": []}        # per un'app più vecchia, che conosce un avviso solo
+     return {"avvisi": alerts, "avviso": first["tipo"], "file": first["file"], "attesa": float(o["attesa"]), "volume": float(o["volume"]), "intero": bool(o["intero"]),
+-            "riprendi": bool(o["riprendi"]), "sensibilita": o["sensibilita"], "carta": bool(o["carta"])}
++            "riprendi": bool(o["riprendi"]), "sensibilita": o["sensibilita"], "carta": bool(o["carta"]),
++            "fuori": bool(o["fuori"]), "app_studio": o["app_studio"]}
++
++
++APP_FOLDERS = ["/Applications", "/Applications/Utilities", "~/Applications", "/System/Applications", "/System/Applications/Utilities"]
++
++
++def _plist(f: Path) -> dict:
++    try:
++        return plistlib.loads(f.read_bytes())
++    except Exception:                           # manca, o è scritto in un formato vecchio
++        return {}
++
++
++def _app_name(f: Path) -> str:
++    """Il nome in italiano, come lo mostra il Mac: Preview.app è «Anteprima»."""
++    r = f / "Contents/Resources"
++    t = _plist(r / "InfoPlist.loctable").get("it") or _plist(r / "it.lproj/InfoPlist.strings")
++    return t.get("CFBundleDisplayName") or t.get("CFBundleName") or f.stem
++
++
++def apps() -> dict[str, dict]:
++    """Le app del Mac, per scegliere quelle con cui si studia: nome → {id, nome}."""
++    out = {}
++    for root in APP_FOLDERS:
++        for f in Path(root).expanduser().glob("*.app"):
++            bid, name = _plist(f / "Contents/Info.plist").get("CFBundleIdentifier"), _app_name(f)
++            if bid != OWN:
++                out.setdefault(name, {"id": bid or "", "nome": name})
++    return out
+ 
+ 
+ # ------------------------------------------------------------------ comandi e stato
